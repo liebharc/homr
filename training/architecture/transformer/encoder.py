@@ -47,6 +47,55 @@ def _halve_vertical_stride_of_stage(stage: Any) -> None:
         dw.padding = (2 * dw.padding[0], dw.padding[1])
 
 
+def _pair(value: Any) -> tuple[int, int]:
+    return (int(value[0]), int(value[1]))
+
+
+class _StripConv2d(nn.Conv2d):
+    """
+    The depthwise conv of a ConvNeXt block plus horizontal 1xk depthwise strips (as in SegNeXt).
+    The strips start at zero, so the pretrained block is unchanged at the start of training.
+    """
+
+    def __init__(self, old: nn.Conv2d, kernels: list[int]):
+        super().__init__(
+            old.in_channels,
+            old.out_channels,
+            kernel_size=_pair(old.kernel_size),
+            stride=_pair(old.stride),
+            padding=_pair(old.padding),
+            dilation=_pair(old.dilation),
+            groups=old.groups,
+            bias=old.bias is not None,
+        )
+        self.load_state_dict(old.state_dict())
+        strips = [
+            nn.Conv2d(
+                old.in_channels,
+                old.in_channels,
+                kernel_size=(1, k),
+                padding=(0, k // 2),
+                groups=old.in_channels,
+                bias=False,
+            )
+            for k in kernels
+        ]
+        for strip in strips:
+            nn.init.zeros_(strip.weight)
+        self.strips = nn.ModuleList(strips)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        result = super().forward(x)
+        for strip in self.strips:
+            result = result + strip(x)
+        return result
+
+
+def _add_strips_to_stage(stage: Any, kernels: list[int]) -> None:
+    for block in stage.blocks:
+        block.conv_dw = _StripConv2d(block.conv_dw, kernels)
+
+
 class ConvNeXtEncoder(nn.Module):
     def __init__(self, config: Config):
         super().__init__()
@@ -63,6 +112,8 @@ class ConvNeXtEncoder(nn.Module):
 
         # Stage 2 has stride 8 vertically and 16 horizontally: a finer grid for the pitch
         _halve_vertical_stride_of_stage(self.model.stages[2])  # type: ignore
+        if config.encoder_strip_kernels:
+            _add_strips_to_stage(self.model.stages[2], config.encoder_strip_kernels)  # type: ignore
 
         self.encoder_dim = config.encoder_dim
 
@@ -100,8 +151,9 @@ class ConvNeXtEncoder(nn.Module):
 
     def freeze_backbone(self) -> None:
         """Freeze only the ConvNeXt backbone parameters."""
-        for param in self.model.parameters():
-            param.requires_grad = False
+        for name, param in self.model.named_parameters():
+            # The strips are new and not pretrained, they always train
+            param.requires_grad = ".strips." in name
 
     def unfreeze_backbone(self) -> None:
         """Unfreeze the ConvNeXt backbone parameters."""
