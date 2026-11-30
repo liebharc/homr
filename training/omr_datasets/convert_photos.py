@@ -63,7 +63,7 @@ FORBIDDEN_PAGES = [*range(1, 23), *range(43, 51)]  # homr's test music; the test
 SONGS_PER_PHOTO = 100
 # saved with every photo's measured look, its finer maps and the reason it was left out: raise it
 # when a change to the measuring makes the old ones wrong, and they are measured again
-LOOK_VERSION = 1
+LOOK_VERSION = 2
 WORKERS = min(8, os.cpu_count() or 1)  # making pages, on the CPU
 CUT_WORKERS = 2  # cutting staves: each runs homr's segmentation on the GPU
 SEED = 31

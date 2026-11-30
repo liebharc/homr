@@ -6,21 +6,31 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from training.omr_datasets.photo_look import STEP, Look, draw_ink, known_print, spots
+from training.omr_datasets.photo_look import (
+    STEP,
+    Look,
+    draw_ink,
+    filled,
+    known_print,
+    spots,
+)
 from training.omr_datasets.photo_maps import FH, FW, PhotoConditions
 from training.omr_datasets.photo_measure import (
+    LOCAL_SHARE,
     MIN_INK,
     MIN_SPOTS,
     TOLERANCE,
     LookCheck,
     calibrate,
     check_look,
+    continued,
     failed_measure,
     fit_look,
     line_up,
     line_up_maps,
     map_off_mm,
     measure_and_check,
+    measured_spots,
     refine_maps,
 )
 
@@ -133,6 +143,53 @@ class TestLineUp(unittest.TestCase):
             np.abs(known_print(self.flat, refine_maps(self.maps, self.shift)) - sharp).mean()
         )
         self.assertLess(after, before / 4, (before, after))
+
+    def test_a_steep_bend_is_followed_to_the_edge_of_the_print(self) -> None:
+        # the page curls at one side, so the shift grows by 5 px from spot to spot. A spot at the
+        # edge of the print only has neighbours on one side, and all of them shift less
+        h, w = SHAPE
+        ys, xs = np.mgrid[:h, :w].astype(np.float32)
+        ramp = (np.zeros(SHAPE, np.float32), 0.055 * (w - xs))
+        true_maps = shifted_maps(self.maps, ramp)
+        seen = photo_darkness(self.flat, true_maps)
+        dx, dy = line_up(self.known, seen, self.usable)
+        rows, cols = dx.shape
+        printed = measured_spots(self.known, self.usable)
+        found = [(i, j) for i, j in printed if not np.isnan(dy[i, j])]
+        self.assertGreaterEqual(len(found), 0.8 * len(printed))
+        truth = at_spots(ramp[1])
+        off = np.array([abs(dy[i, j] - truth[i, j]) for i, j in found])
+        self.assertLess(float(np.percentile(off, 95)), 1.0)
+        # the whole print lines up, past the last measured spot too
+        maps = line_up_maps(self.flat, self.maps, seen, self.usable)
+        want = known_print(self.flat, true_maps)
+        before = float(np.abs(known_print(self.flat, self.maps) - want).mean())
+        after = float(np.abs(known_print(self.flat, maps) - want).mean())
+        self.assertLess(after, before / 10, (before, after))
+
+    def test_missing_shifts_continue_the_slope_next_to_them(self) -> None:
+        rows, cols = 8, 10
+        ys, xs = np.mgrid[:rows, :cols].astype(np.float32)
+        true = 3.0 * xs - 2.0 * ys
+        grid = true.copy()
+        grid[:, :3] = np.nan
+        grid[6:, :] = np.nan
+        got = continued(grid)
+        self.assertTrue(np.isfinite(got).all())
+        missing = np.isnan(grid)
+        cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+        next_to = missing & (cv2.dilate((~missing).astype(np.uint8), cross) > 0)
+        self.assertLess(float(np.abs(got - true)[next_to].max()), 1.0)
+        nearest = filled(grid, 0.0)
+        worse = np.abs(got - true) - np.abs(nearest - true)
+        self.assertLess(float(worse[missing].max()), 0.01)
+        np.testing.assert_array_equal(got[~missing], grid[~missing])
+
+    def test_shifts_far_from_any_measured_spot_stay_in_range(self) -> None:
+        grid = np.full((10, 30), np.nan, np.float32)
+        grid[4:6, 2:6] = [[0.0, 4.0, 8.0, 12.0], [0.0, 4.0, 8.0, 12.0]]
+        got = continued(grid)
+        self.assertLessEqual(float(np.abs(got).max()), 40.0)
 
     def test_a_spot_locked_one_line_off_is_dropped(self) -> None:
         # the photo's staff-only stretch of the first staff moved one more line down
@@ -375,14 +432,18 @@ class TestCheck(unittest.TestCase):
 
     def test_a_map_off_by_more_than_erasing_allows_is_measured(self) -> None:
         maps = page_maps()  # about 3.5 flat pixels per photo pixel
-        rows, cols = spots(SHAPE)
-        shift = (np.zeros((rows, cols), np.float32), np.full((rows, cols), np.nan, np.float32))
-        shift[1][2:4, 2:4] = 1.0
-        self.assertLess(map_off_mm(shift, maps), 1.0)
-        shift[1][3, 3] = 30.0  # 30 photo px: about 105 flat px, 9 mm
+        measured = np.zeros(spots(SHAPE), bool)
+        measured[2:4, 2:4] = True
+        one = np.ones(SHAPE, np.float32)
+        small = shifted_maps(maps, (0 * one, 1 * one))
+        self.assertLess(map_off_mm(maps, small, measured), 1.0)
+        large = shifted_maps(maps, (0 * one, 30 * one))  # 30 photo px: about 105 flat px, 9 mm
         self.assertAlmostEqual(
-            map_off_mm(shift, maps), 30 * (FH - 1) / (SHAPE[0] - 1) / (300 / 25.4), delta=0.5
+            map_off_mm(maps, large, measured),
+            30 * (FH - 1) / (SHAPE[0] - 1) / (300 / 25.4),
+            delta=0.5,
         )
+        self.assertEqual(map_off_mm(maps, large, np.zeros(spots(SHAPE), bool)), 0.0)
 
     def test_check_names_what_is_wrong(self) -> None:
         blurrier = Look(
@@ -398,6 +459,22 @@ class TestCheck(unittest.TestCase):
         reason = failed_measure(self.check_of(no_skirt))
         assert reason is not None  # noqa: S101
         self.assertIn("skirt", reason)
+
+    def test_a_small_area_that_is_off_is_caught(self) -> None:
+        # the print in a few spots sits 8 photo pixels lower than drawn, like a bent staff
+        moved = self.seen.copy()
+        y0, y1, x0, x1 = 400, 600, 150, 450
+        moved[y0:y1, x0:x1] = self.seen[y0 - 8 : y1 - 8, x0:x1]
+        drawn = draw_ink(self.flat, self.maps, self.look)
+        whole = check_look(self.seen, drawn, self.known, self.usable)
+        self.assertEqual(whole.local, 0.0)
+        part = check_look(moved, drawn, self.known, self.usable)
+        self.assertGreater(part.local, LOCAL_SHARE)
+        reason = failed_measure(part)
+        assert reason is not None  # noqa: S101
+        self.assertIn("does not match", reason)
+        # the page itself still passes
+        self.assertIsNone(failed_measure(whole))
 
     def test_calibrate_matches_line_darkness_and_solid_black(self) -> None:
         off = Look(self.look.blur, self.look.strength * 0.9, self.look.skirt, (1.0, 0.02))

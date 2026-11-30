@@ -40,7 +40,12 @@ WINDOW = 256  # photo pixels around a spot for the first, coarse line-up: the ma
 FINE = 128  # photo pixels around a spot for the fine line-up
 MIN_INK = 0.02  # a spot with less print than this (mean darkness) isn't measured
 MIN_EXPLAINED = 0.5  # a spot whose lined-up print explains less of its darkness is dropped
-MAX_JUMP = 2.0  # a spot whose shift is further than this from its neighbours' is dropped
+MAX_JUMP = 2.0  # a spot is dropped when its shift is this far off the line its neighbours make
+TREND_REACH = 2  # how many spots each way a spot is compared with
+TREND_SPOTS = 4  # with fewer measured spots there, the spot isn't compared and stays
+LINE_UP_PASSES = 5  # one coarse pass can't see how far off a bent page is
+FILL_SPOTS = 10  # measured spots a gap's line goes through
+FILL_REACH = 5.0  # spots past the measured ones by which the line has faded to the nearest value
 # a photo whose page map was off by more than this is left out: the old print is erased only
 # ERASE_MARGIN_MM around its box, so some could be left on the paper
 MAP_OFF_MAX_MM = 0.75 * ERASE_MARGIN_MM
@@ -77,6 +82,8 @@ DIFF_STEP = 1e-3
 # solid black; the skirt (darkness 3-9 px out from the ink) within this share of the paper
 TOLERANCE = 0.05
 SKIRT_TOLERANCE = 0.003
+LOCAL_MATCH = 0.6  # a printed spot doesn't match when drawn and real correlate less than this
+LOCAL_SHARE = 0.02  # a photo fails when more of its printed spots than this don't match
 PROFILE = (96, 24)  # height, width of the strips staff lines are measured in
 
 
@@ -175,25 +182,72 @@ def line_up(
 
 
 def _dropped_jumps(dx: NDArray, dy: NDArray) -> tuple[NDArray, NDArray]:
-    """The shifts with those more than MAX_JUMP from their neighbours' median made NaN."""
-    rows, cols = dx.shape
+    """The shifts, with NaN for any spot more than MAX_JUMP from the straight line through the
+    spots around it. Where a page bends, the shift changes by several pixels from spot to spot,
+    and a spot at the edge of the print only has neighbours on one side. Their mean or median
+    would drop good spots there."""
     keep_x, keep_y = dx.copy(), dy.copy()
-    for i in range(rows):
-        for j in range(cols):
-            if np.isnan(dx[i, j]):
-                continue
-            near = [
-                (dx[a, b], dy[a, b])
-                for a in range(max(0, i - 1), min(rows, i + 2))
-                for b in range(max(0, j - 1), min(cols, j + 2))
-                if (a, b) != (i, j) and not np.isnan(dx[a, b])
-            ]
-            if len(near) < 2:  # noqa: PLR2004
-                continue
-            mx, my = np.median(np.array(near), axis=0)
-            if np.hypot(dx[i, j] - mx, dy[i, j] - my) > MAX_JUMP:
-                keep_x[i, j] = keep_y[i, j] = np.nan
+    for i, j in zip(*np.nonzero(~np.isnan(dx)), strict=True):
+        near = _neighbours(dx, int(i), int(j))
+        if len(near) < TREND_SPOTS:
+            continue
+        ey, ex = _trend_at(near, dx, dy, int(i), int(j))
+        if np.hypot(dx[i, j] - ex, dy[i, j] - ey) > MAX_JUMP:
+            keep_x[i, j] = keep_y[i, j] = np.nan
     return keep_x, keep_y
+
+
+def _neighbours(dx: NDArray, i: int, j: int) -> list[tuple[int, int]]:
+    """The measured spots within TREND_REACH of a spot, without itself."""
+    rows, cols = dx.shape
+    return [
+        (a, b)
+        for a in range(max(0, i - TREND_REACH), min(rows, i + TREND_REACH + 1))
+        for b in range(max(0, j - TREND_REACH), min(cols, j + TREND_REACH + 1))
+        if (a, b) != (i, j) and not np.isnan(dx[a, b])
+    ]
+
+
+def _trend_at(
+    near: list[tuple[int, int]], dx: NDArray, dy: NDArray, i: int, j: int
+) -> tuple[float, float]:
+    """The shift (dy, dx) that a straight line through the spots `near` gives at a spot. The line
+    is fitted twice, the second time without the spots furthest from the first."""
+    ys = np.array([a for a, _ in near], float) - i
+    xs = np.array([b for _, b in near], float) - j
+    values = np.array([(dy[a, b], dx[a, b]) for a, b in near], float)
+    use = np.ones(len(near), bool)
+    fit = np.zeros((3, 2))
+    for _ in range(2):
+        if int(use.sum()) < TREND_SPOTS:
+            break
+        a = np.stack([np.ones(int(use.sum())), ys[use], xs[use]], axis=1)
+        fit = np.linalg.lstsq(a, values[use], rcond=None)[0]
+        off = np.hypot(*(values - (fit[0] + fit[1] * ys[:, None] + fit[2] * xs[:, None])).T)
+        use = off <= max(MAX_JUMP, 1.5 * float(np.percentile(off, 75)))
+    return float(fit[0, 0]), float(fit[0, 1])
+
+
+def continued(grid: NDArray) -> NDArray:
+    """The spot values with the gaps filled. Close to measured spots a gap follows the straight
+    line through FILL_SPOTS of them. Over FILL_REACH spots it fades to the nearest value, because a
+    line goes wrong far from the spots it was fitted to."""
+    grid = np.asarray(grid, np.float32)
+    missing = np.isnan(grid)
+    if not missing.any() or int((~missing).sum()) < TREND_SPOTS:
+        return grid
+    ys, xs = np.nonzero(~missing)
+    values = grid[~missing]
+    out = grid.copy()
+    for i, j in zip(*np.nonzero(missing), strict=True):
+        away = np.hypot(ys - i, xs - j)
+        near = np.argsort(away)[:FILL_SPOTS]
+        weight = np.sqrt(1 / (1 + away[near]))
+        a = np.stack([np.ones(len(near)), ys[near] - i, xs[near] - j], axis=1) * weight[:, None]
+        line = np.linalg.lstsq(a, values[near] * weight, rcond=None)[0]
+        far = min(float(away[near[0]]) / FILL_REACH, 1.0)
+        out[i, j] = float(line[0]) * (1 - far) + float(values[near[0]]) * far
+    return np.asarray(out, np.float32)
 
 
 def line_up_fine(
@@ -230,26 +284,43 @@ def line_up_fine(
     return _dropped_jumps(dx, dy)
 
 
+def line_up_coarse(
+    flat: NDArray, maps: tuple[NDArray, NDArray], seen: NDArray, usable: NDArray
+) -> tuple[tuple[NDArray, NDArray], NDArray]:
+    """The page maps lined up with the photo in LINE_UP_PASSES coarse passes, because the first
+    can't see a corner that is far off. Also returns which spots were measured."""
+    measured = np.zeros(spots(maps[0].shape), bool)
+    for _ in range(LINE_UP_PASSES):
+        shift = line_up(known_print(flat, maps), seen, usable)
+        measured |= ~np.isnan(shift[0])
+        maps = refine_maps(maps, shift)
+    return maps, measured
+
+
 def line_up_maps(
     flat: NDArray, maps: tuple[NDArray, NDArray], seen: NDArray, usable: NDArray
 ) -> tuple[NDArray, NDArray]:
-    """The page maps lined up with the photo: line_up per STEP spot, then line_up_fine per
+    """The page maps lined up with the photo: coarse per STEP spot, then line_up_fine per
     FINE_STEP spot on the result."""
-    first = refine_maps(maps, line_up(known_print(flat, maps), seen, usable))
+    first, _ = line_up_coarse(flat, maps, seen, usable)
     return refine_maps(first, line_up_fine(known_print(flat, first), seen, usable), FINE_STEP)
 
 
-def map_off_mm(shift: tuple[NDArray, NDArray], maps: tuple[NDArray, NDArray]) -> float:
-    """The most the page map was off where it was lined up (line_up's shift), in millimetres of
-    the flat page."""
-    dx, dy = shift
-    found = ~np.isnan(dx) & ~np.isnan(dy)
-    if not found.any():
-        return 0.0
-    map_x = maps[0]
-    both = (map_x[:, 1:] >= 0) & (map_x[:, :-1] >= 0)
-    flat_per_photo = float(np.median(np.abs(np.diff(map_x, axis=1))[both])) if both.any() else 1.0
-    return float(np.hypot(dx[found], dy[found]).max()) * flat_per_photo / FLAT_MM
+def map_off_mm(
+    before: tuple[NDArray, NDArray], after: tuple[NDArray, NDArray], measured: NDArray
+) -> float:
+    """The furthest the lined-up map moved from the one before it, at the measured spots, in
+    millimetres of the flat page."""
+    h, w = before[0].shape
+    half = STEP // 2
+    worst = 0.0
+    for i, j in zip(*np.nonzero(measured), strict=True):
+        y, x = min(int(i) * STEP + half, h - 1), min(int(j) * STEP + half, w - 1)
+        points = [float(m[y, x]) for m in (*before, *after)]
+        if min(points) < 0:  # off the page in one of the maps
+            continue
+        worst = max(worst, math.hypot(points[0] - points[2], points[1] - points[3]) / FLAT_MM)
+    return worst
 
 
 def refine_maps(
@@ -261,7 +332,8 @@ def refine_maps(
     h, w = map_x.shape
     if np.isnan(shift[0]).all():
         return map_x, map_y
-    dx, dy = field(shift[0], (h, w), step), field(shift[1], (h, w), step)
+    dx = field(continued(shift[0]), (h, w), step)
+    dy = field(continued(shift[1]), (h, w), step)
     ys, xs = np.mgrid[:h, :w].astype(np.float32)
     sx, sy = xs - dx, ys - dy
     new_x = cv2.remap(map_x, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
@@ -544,7 +616,9 @@ class LookCheck:
     """How the drawn print compares with the photo, on measures a fraction-of-a-pixel
     misplacement can't fake: per staff line (each found where it sits in its own image) its
     width, peak darkness and total ink, drawn / real; the middle of thick ink, drawn / real; and
-    the darkness 3-9 px out from the ink, drawn minus real (trimmed means). Medians over the page.
+    the darkness 3-9 px out from the ink, drawn minus real (trimmed means). All of these are
+    medians over the page, which a small area barely moves. The last one is the share of printed
+    spots where the drawn print doesn't match the photo.
     """
 
     line_width: float
@@ -552,6 +626,7 @@ class LookCheck:
     line_ink: float
     solid: float
     skirt: float
+    local: float = 0.0
 
 
 def _lines(profile: NDArray) -> list[tuple[float, float, float, float]]:
@@ -610,6 +685,8 @@ class Checker:
         # whole grey levels snaps to one of them (off by up to half a level); trimmed, stray ink
         # the template doesn't have (dust, a pencil dot) doesn't count
         self.seen_skirt = _trimmed(seen[self.skirt]) if self.skirt.any() else math.nan
+        self.seen = seen
+        self.spots = measured_spots(known, usable)
 
     def check(self, drawn: NDArray) -> LookCheck:
         ratios: list[tuple[float, float, float]] = []
@@ -628,7 +705,18 @@ class Checker:
             float(np.median(drawn[self.core])) / self.seen_core if self.seen_core > 0 else math.nan
         )
         far = _trimmed(drawn[self.skirt]) - self.seen_skirt if self.skirt.any() else math.nan
-        return LookCheck(float(width), float(darkness), float(line_ink), solid, far)
+        wrong = sum(_match(drawn, self.seen, i, j) < LOCAL_MATCH for i, j in self.spots)
+        local = wrong / len(self.spots) if self.spots else 0.0
+        return LookCheck(float(width), float(darkness), float(line_ink), solid, far, local)
+
+
+def _match(drawn: NDArray, seen: NDArray, i: int, j: int) -> float:
+    """The correlation of drawn and real darkness over a spot, 0 when either is flat there."""
+    spot = (slice(i * STEP, (i + 1) * STEP), slice(j * STEP, (j + 1) * STEP))
+    a, b = drawn[spot].ravel(), seen[spot].ravel()
+    if float(a.std()) < 1e-6 or float(b.std()) < 1e-6:  # noqa: PLR2004
+        return 0.0
+    return float(np.corrcoef(a, b)[0, 1])
 
 
 def check_look(seen: NDArray, drawn: NDArray, known: NDArray, usable: NDArray) -> LookCheck:
@@ -655,6 +743,8 @@ def failed_measure(check: LookCheck) -> str | None:
         wrong.append("skirt: nothing to measure")
     elif abs(check.skirt) > SKIRT_TOLERANCE:
         wrong.append(f"skirt {check.skirt:+.4f}")
+    if check.local > LOCAL_SHARE:
+        wrong.append(f"{check.local:.1%} of the print does not match the photo")
     return ", ".join(wrong) or None
 
 
@@ -706,14 +796,14 @@ def measure_and_check(
     printed (flat), or why the photo is left out."""
     seen = seen_darkness(cond)
     ok = usable(cond)
-    shift = line_up(known_print(flat, (cond.map_x, cond.map_y)), seen, ok)
-    if int((~np.isnan(shift[0])).sum()) < MIN_SPOTS:
+    start = (cond.map_x, cond.map_y)
+    coarse, measured = line_up_coarse(flat, start, seen, ok)
+    if int(measured.sum()) < MIN_SPOTS:
         return "too little print lined up with its template"
-    off = map_off_mm(shift, (cond.map_x, cond.map_y))
+    off = map_off_mm(start, coarse, measured)
     if off > MAP_OFF_MAX_MM:
         return f"page map off by {off:.0f} mm, more than erasing allows"
-    maps = refine_maps((cond.map_x, cond.map_y), shift)
-    maps = refine_maps(maps, line_up_fine(known_print(flat, maps), seen, ok), FINE_STEP)
+    maps = refine_maps(coarse, line_up_fine(known_print(flat, coarse), seen, ok), FINE_STEP)
     look = fit_look(flat, maps, seen, ok)
     if look is None:
         return "too little print to measure"
