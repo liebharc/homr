@@ -467,8 +467,8 @@ def run_homr(
             times = last_time_signatures(ET.parse(xml_path).getroot())  # noqa: S314
             eprint("Finished", image_file)
         except Exception as e:
-            if isinstance(e, NoStaffDetectedError) and not xml_paths:
-                eprint(f"Skipping leading page ({image_file}): {e}")
+            if isinstance(e, NoStaffDetectedError):
+                eprint(f"Skipping empty page ({image_file}): {e}")
                 continue
             eprint(f"An error occurred while processing {image_file}: {e}")
             raise
