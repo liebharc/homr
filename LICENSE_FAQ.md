@@ -23,9 +23,9 @@ If you change the code from `homr/` and run it as a network service, you must pu
 
 The permission doesn't cover the training code. Changes to it stay under the AGPL only.
 
-## Commercial license
+## Commercial use
 
-We can't offer one. homr has many contributors, and nobody can relicense the code on their own.
+AGPL adds no restrictions to commercial use. Dataset licenses also need to be evaluated. As we are not seeing anything of your profit, it's only fair to ask you to carry out that evaluation yourself or with the help of your lawyer.
 
 ## Model weights
 
@@ -42,10 +42,6 @@ The weights are licensed under [CC BY-SA 4.0](LICENSE_WEIGHTS.md). You may ship 
 | Pretrained starting weights | ImageNet backbones: `convnext_tiny` from timm (transformer), `resnet18` from segmentation_models.pytorch (segmentation) | ImageNet's terms allow non-commercial research use; whether they carry over to weights trained from these backbones is open | ImageNet terms of access |
 
 This reflects our reading of the sources and may be incomplete or out of date. The licenses of the underlying music can differ from those of the datasets. Check the sources yourself.
-
-## Can homr be trained only on datasets that allow commercial use?
-
-Possibly. None of the training datasets has non-commercial terms, but GrandStaff doesn't state a license at its download source (MIT on Hugging Face). We welcome PRs that replace training datasets with ones under permissive licenses, as long as accuracy doesn't regress. Such a PR needs to include a full training run and benchmark results, e.g. the system level validation and the SMB and polish scores. Weights released before such a change keep their current training data.
 
 ## Title detection
 
