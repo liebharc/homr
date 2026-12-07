@@ -23,11 +23,13 @@ def add_accidentals(part: m.Part) -> None:
 
 def _add_measure_accidentals(measure: m.Measure, key_alters: dict[str, int]) -> None:
     """A sign holds until the end of the measure for its staff, step and octave."""
+    # A note tied into the first measure of a new line restates its sign
+    new_line = any(isinstance(item, m.NewSystem) for item in measure.items)
     active: dict[tuple[int, str, str], int] = {}
     printed: set[tuple[int, tuple[int, str, str], int]] = set()
     # Grace notes share the onset of the note they precede, but sound first
     for note in sorted(measure.notes(), key=lambda n: (n.start, not n.is_grace)):
-        if note.pitch is None or "stop" in note.ties:
+        if note.pitch is None or ("stop" in note.ties and not (new_line and note.start == 0)):
             continue
         step = note.pitch.step
         pitch_key = (note.staff, step, note.pitch.octave)

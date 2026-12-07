@@ -105,3 +105,14 @@ def test_export_writes_sign_after_dot_without_changing_pitch() -> None:
     assert exported.findtext("accidental") == "sharp"
     tags = [child.tag for child in exported]
     assert tags[tags.index("dot") + 1] == "accidental"
+
+
+def test_tie_over_a_line_break_restates_the_accidental() -> None:
+    def f_sharp(slur: str) -> EncodedSymbol:
+        return EncodedSymbol("note_4", "F4", "#", slur=slur)
+
+    clef, barline, newline = (EncodedSymbol(s) for s in ("clef_G2", "barline", "newline"))
+    symbols = [clef, f_sharp("slurStart"), barline, f_sharp("slurStart_slurStop"), barline]
+    symbols += [newline, clef, f_sharp("slurStop"), barline]
+    notes = generate_xml(XmlGeneratorArguments(), [symbols], "").findall("part/measure/note")
+    assert [n.findtext("accidental") for n in notes] == ["sharp", None, "sharp"]
