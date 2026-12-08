@@ -220,9 +220,7 @@ class TestUnreliableArticulation(unittest.TestCase):
         pred = "**kern\n4c'\n4d\n4e'\n*-\n"
 
         without_flag, _ = score_sample(kern, pred, ScoreConfig())
-        with_flag, _ = score_sample(
-            kern, pred, ScoreConfig(ignore_unreliable_articulation=True)
-        )
+        with_flag, _ = score_sample(kern, pred, ScoreConfig(ignore_unreliable_articulation=True))
 
         self.assertGreater(without_flag.articulation_ned, 0.0)
         self.assertEqual(with_flag.articulation_ned, 0.0)
@@ -232,9 +230,7 @@ class TestUnreliableArticulation(unittest.TestCase):
         kern = "**kern\n4c\n4d^\n4e\n*-\n"
         pred = "**kern\n4c\n4d\n4e\n*-\n"
 
-        with_flag, _ = score_sample(
-            kern, pred, ScoreConfig(ignore_unreliable_articulation=True)
-        )
+        with_flag, _ = score_sample(kern, pred, ScoreConfig(ignore_unreliable_articulation=True))
 
         self.assertGreater(with_flag.articulation_ned, 0.0)
 
