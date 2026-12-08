@@ -5,7 +5,7 @@ Supports two scoring backends:
   - Native token-based comparison (fast, kern-specific component breakdown)
   - musicdiff structural comparison (slower, more robust cross-format alignment)
 
-Public API: compute_ned, NedResult, TokenEvent
+Public API: compute_ned, score_sample, ScoreConfig, NedResult, TokenEvent
 """
 
 import contextlib
@@ -39,6 +39,18 @@ from training.omr_datasets.music_xml_parser import (
 
 if TYPE_CHECKING:
     import music21 as m21
+
+
+@dataclass(frozen=True)
+class ScoreConfig:
+    kern_parser: str = "native"
+    xml_parser: str = "native"
+    ignore_unreliable_articulation: bool = False
+    notes_and_rests_only: bool = False
+
+    def __post_init__(self) -> None:
+        if self.notes_and_rests_only and self.xml_parser in ("musicdiff", "musicdiff_detailed"):
+            raise ValueError("notes_and_rests_only needs the native or music21 xml_parser")
 
 
 @dataclass
@@ -616,8 +628,14 @@ def compute_ned(
 # ---------------------------------------------------------------------------
 
 
+_musicdiff_registered = False
+
+
 def _musicdiff_register_once() -> None:
     """Register converter21 and apply musicdiff memoizer performance patch (idempotent)."""
+    global _musicdiff_registered  # noqa: PLW0603
+    if _musicdiff_registered:
+        return
     from types import SimpleNamespace  # noqa: PLC0415
 
     import converter21  # noqa: PLC0415
@@ -642,6 +660,7 @@ def _musicdiff_register_once() -> None:
             copy=_md_cmp.copy.copy,  # type: ignore[attr-defined]
             deepcopy=_fast_deepcopy,
         )
+    _musicdiff_registered = True
 
 
 def _split_kern_documents(kern_text: str) -> list[str]:
@@ -900,3 +919,35 @@ def _musicdiff_detailed_ned_for_sample(
         articulation_ned=articulation_ned,
         slur_ned=slur_ned,
     )
+
+
+def score_sample(
+    kern_text: str,
+    raw_output: str,
+    config: ScoreConfig | None = None,
+) -> tuple[NedResult, list[TokenEvent]]:
+    """Score a single sample according to config, returning (NedResult, token_events)."""
+    cfg = config or ScoreConfig()
+    if cfg.xml_parser == "musicdiff":
+        _musicdiff_register_once()
+        return (
+            _musicdiff_ned_for_sample(kern_text, raw_output, cfg.ignore_unreliable_articulation),
+            [],
+        )
+    if cfg.xml_parser == "musicdiff_detailed":
+        _musicdiff_register_once()
+        return (
+            _musicdiff_detailed_ned_for_sample(
+                kern_text, raw_output, cfg.ignore_unreliable_articulation
+            ),
+            [],
+        )
+    kern_parts, xml_parts = _parse_output(
+        kern_text,
+        raw_output,
+        cfg.kern_parser,
+        cfg.xml_parser,
+        cfg.ignore_unreliable_articulation,
+        cfg.notes_and_rests_only,
+    )
+    return _ned_from_parts(kern_parts, xml_parts), _events_for_parts(kern_parts, xml_parts)
