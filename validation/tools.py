@@ -20,6 +20,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -473,6 +475,117 @@ class CopisteriaTool:
                     sample.set_failure(br["error"])
 
 
+class LLMTool(ABC):
+    executable: str
+    timeout_s: int = 1800
+    output_name: str = "output.musicxml"
+
+    def _check_binary(self) -> None:
+        if shutil.which(self.executable) is None:
+            raise FileNotFoundError(f"`{self.executable}` executable not found in PATH.")
+
+    def _build_prompt(self, img_path: Path) -> str:
+        return (
+            f"Perform optical music recognition (OMR) on the sheet music image {img_path.name} "
+            "in the current directory. Do not invoke any external OMR tools; use only your own "
+            "multimodal vision capabilities to transcribe the score into MusicXML and save it "
+            f"to {self.output_name}."
+        )
+
+    @abstractmethod
+    def _build_command(self, img_path: Path, prompt: str) -> list[str]: ...
+
+    def __call__(self, kern_text: str, image: Path | None) -> str:
+        assert image is not None
+        samples = [Sample("_", "", image)]
+        self.batch_run(samples)
+        if samples[0].error:
+            raise RuntimeError(samples[0].error)
+        return samples[0].raw_output  # type: ignore[return-value]
+
+    def batch_run(self, samples: list[Sample]) -> None:
+        self._check_binary()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            running: list[tuple[Sample, Path, subprocess.Popen[bytes]]] = []
+
+            try:
+                for sample in samples:
+                    assert sample.image_path
+                    work_dir = tmp / f"sample_{sample.sample_id}"
+                    work_dir.mkdir(parents=True, exist_ok=True)
+                    img_dst = work_dir / f"score{sample.image_path.suffix}"
+                    shutil.copy2(sample.image_path, img_dst)
+
+                    prompt = self._build_prompt(img_dst)
+                    cmd = self._build_command(img_dst, prompt)
+                    with (work_dir / "llm.log").open("wb") as log_file:
+                        proc = subprocess.Popen(  # noqa: S603
+                            cmd,
+                            cwd=str(work_dir),
+                            stdin=subprocess.DEVNULL,
+                            stdout=log_file,
+                            stderr=subprocess.STDOUT,
+                        )
+                    running.append((sample, work_dir, proc))
+
+                deadline = time.monotonic() + self.timeout_s
+                for sample, work_dir, proc in running:
+                    try:
+                        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                        sample.set_failure(f"llm timed out after {self.timeout_s}s")
+                        continue
+
+                    xml_path = work_dir / self.output_name
+                    if proc.returncode == 0 and xml_path.exists():
+                        sample.set_success(xml_path.read_text(encoding="utf-8"))
+                    else:
+                        log = (work_dir / "llm.log").read_text(encoding="utf-8", errors="replace")[
+                            -500:
+                        ]
+                        sample.set_failure(f"llm failed (rc={proc.returncode}): {log.strip()}")
+            finally:
+                for _, _, proc in running:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+
+
+class CodexTool(LLMTool):
+    executable = "codex"
+
+    def _build_command(self, img_path: Path, prompt: str) -> list[str]:
+        return [
+            self.executable,
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "-i",
+            str(img_path),
+            "--",
+            prompt,
+        ]
+
+
+class ClaudeTool(LLMTool):
+    executable = "claude"
+
+    def _build_command(self, img_path: Path, prompt: str) -> list[str]:
+        return [
+            self.executable,
+            "--print",
+            "--no-session-persistence",
+            "--dangerously-skip-permissions",
+            "--",
+            prompt,
+        ]
+
+
 # ---------------------------------------------------------------------------
 # Tool registry
 # ---------------------------------------------------------------------------
@@ -480,6 +593,8 @@ class CopisteriaTool:
 _homr_tool = HomrTool()
 _smt_tool = SmtTool()
 _copisteria_tool = CopisteriaTool()
+_codex_tool = CodexTool()
+_claude_tool = ClaudeTool()
 
 TOOLS: dict[str, ToolFn] = {
     "music21": music21,
@@ -489,4 +604,6 @@ TOOLS: dict[str, ToolFn] = {
     "smt": _smt_tool,
     "transcoda": transcoda,
     "copisteria": _copisteria_tool,
+    "codex": _codex_tool,
+    "claude": _claude_tool,
 }
