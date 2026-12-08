@@ -5,6 +5,7 @@ import music21 as m21
 
 from homr.transformer.vocabulary import EncodedSymbol
 from validation.ned_score import (
+    ScoreConfig,
     _align_parts,
     _ned_from_parts,
     _parse_kern_documents,
@@ -12,7 +13,7 @@ from validation.ned_score import (
     _split_kern_documents,
     _strip_articulation_from_parts,
     _without_unreliable_articulation,
-    compute_ned,
+    score_sample,
 )
 
 
@@ -218,8 +219,10 @@ class TestUnreliableArticulation(unittest.TestCase):
         kern = "**kern\n4c\n4d\n4e\n*-\n"
         pred = "**kern\n4c'\n4d\n4e'\n*-\n"
 
-        without_flag = compute_ned(kern, pred)
-        with_flag = compute_ned(kern, pred, ignore_unreliable_articulation=True)
+        without_flag, _ = score_sample(kern, pred, ScoreConfig())
+        with_flag, _ = score_sample(
+            kern, pred, ScoreConfig(ignore_unreliable_articulation=True)
+        )
 
         self.assertGreater(without_flag.articulation_ned, 0.0)
         self.assertEqual(with_flag.articulation_ned, 0.0)
@@ -229,7 +232,9 @@ class TestUnreliableArticulation(unittest.TestCase):
         kern = "**kern\n4c\n4d^\n4e\n*-\n"
         pred = "**kern\n4c\n4d\n4e\n*-\n"
 
-        with_flag = compute_ned(kern, pred, ignore_unreliable_articulation=True)
+        with_flag, _ = score_sample(
+            kern, pred, ScoreConfig(ignore_unreliable_articulation=True)
+        )
 
         self.assertGreater(with_flag.articulation_ned, 0.0)
 
