@@ -95,6 +95,7 @@ class PartBuilder:
         self.shift_octaves: dict[int, int] = {}
         self.time = 0  # of the current group, in divisions
         self.rest_measures = 0  # measures a multi-measure rest still covers
+        self.last_barline_x: float | None = None  # in the staff image, None at a line start
         self.measure = m.Measure(1)
         part.divisions = self.division // 4
         if metronome is not None:
@@ -169,6 +170,7 @@ class PartBuilder:
             self.measure.items.append(self.measure_rest(get_staff(rest)))
 
     def on_newline(self, _: SymbolChord, index: int) -> None:
+        self.last_barline_x = None
         # An octave shift ends with its staff, the next staff repeats it if it continues
         self.stop_octave_shifts(self.measure)
         if index != len(self.groups) - 1:
@@ -205,9 +207,13 @@ class PartBuilder:
         """
         rhythm = group.rhythm
         right, left = _REPEATS.get(rhythm, (_bar_style(rhythm), []))
+        is_empty_measure = self.is_empty_measure(group)
         if right is not None:
             is_empty_pickup = "barline" in rhythm and not self.part.measures
-            ending = self.measure if is_empty_pickup else self.close_or_reuse_measure()
+            if is_empty_measure:
+                self.add_measure_rests(self.measure)
+            keep = is_empty_pickup or is_empty_measure
+            ending = self.measure if keep else self.close_or_reuse_measure()
             if ending is not None and right:
                 _add_signs(ending.barline("right"), right)
             if ending is self.measure:
@@ -216,6 +222,20 @@ class PartBuilder:
             self.close_measure()  # the repeated section starts with the next measure
         if left:
             _add_signs(self.measure.barline("left"), left)
+
+    def is_empty_measure(self, group: SymbolChord) -> bool:
+        """
+        A barline after a measure without notes usually belongs to the measure before:
+        the model read one barline twice, or a barline and a repeat sign. But when it is
+        far enough from the previous barline of the line, there is a measure between them
+        which has no notes, e.g. an empty measure for the player to fill in. Without
+        coordinates or at the start of a line this can't be told, so the measure goes.
+        """
+        x = group.symbols[0].coordinates[0] if group.symbols[0].coordinates is not None else None
+        previous, self.last_barline_x = self.last_barline_x, x
+        if self.measure.has_notes() or not self.part.measures or x is None or previous is None:
+            return False
+        return x - previous >= MIN_EMPTY_MEASURE_WIDTH
 
     def on_volta(self, group: SymbolChord, _: int) -> None:
         if group.rhythm.startswith("voltaStart"):
@@ -394,6 +414,11 @@ class PartBuilder:
                 raise ValueError("Unsupported slur " + slurs)
             note.slurs.extend(m.Slur(t, number) for t in types[slurs])
 
+
+# Distance in the staff image from one barline to the next above which the measure
+# between them is kept although it has no notes. Real empty measures measured 120 px
+# and more; a barline read twice, or a barline next to a repeat sign, under 60 px.
+MIN_EMPTY_MEASURE_WIDTH = 90
 
 # Signs for the right barline of the measure a repeat ends (None: it doesn't end one)
 # and for the left barline of the next measure
