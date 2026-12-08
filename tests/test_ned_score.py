@@ -12,6 +12,8 @@ from validation.ned_score import (
     _split_grand_staff,
     _split_kern_documents,
     _strip_articulation_from_parts,
+    _strip_dynamic_from_parts,
+    _strip_dynamic_from_score,
     _without_unreliable_articulation,
     score_sample,
 )
@@ -255,3 +257,61 @@ class TestKernDocuments(unittest.TestCase):
         self.assertEqual(notes, ["C", "D", "E", "F", "G"])
         self.assertEqual(len(part.recurse().getElementsByClass(m21.clef.Clef)), 1)
         self.assertEqual(len(part.recurse().getElementsByClass(m21.meter.TimeSignature)), 1)
+
+
+_XML_WITH_DYNAMICS = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <direction placement="below">
+        <direction-type><dynamics><ff/></dynamics></direction-type>
+      </direction>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"""
+
+
+class TestIgnoreDynamic(unittest.TestCase):
+    def test_strip_dynamic_from_parts_drops_only_dynamic_tokens(self) -> None:
+        part = [
+            EncodedSymbol("dynamic_ff"),
+            EncodedSymbol("note_4", "C4"),
+            EncodedSymbol("dynamic_empty", articulation="dynamic_dolce"),
+            EncodedSymbol("note_4", "D4", articulation="accent"),
+        ]
+
+        result = _strip_dynamic_from_parts([part])
+
+        self.assertEqual([s.rhythm for s in result[0]], ["note_4", "note_4"])
+        self.assertEqual([s.pitch for s in result[0]], ["C4", "D4"])
+
+    def test_strip_dynamic_from_score_removes_dynamics(self) -> None:
+        score = m21.stream.Score()
+        part = m21.stream.Part()
+        measure = m21.stream.Measure(number=1)
+        measure.append(m21.dynamics.Dynamic("ff"))
+        measure.append(m21.note.Note("C4", quarterLength=4.0))
+        part.append(measure)
+        score.append(part)
+
+        _strip_dynamic_from_score(score)
+
+        self.assertEqual(list(score.recurse().getElementsByClass(m21.dynamics.Dynamic)), [])
+        self.assertEqual([n.name for n in score.recurse().notes], ["C"])
+
+    def test_score_sample_ignores_dynamics_when_flag_set(self) -> None:
+        kern = "**kern\n*clefG2\n*k[]\n*M4/4\n1c\n=\n*-\n"
+
+        without_flag, _ = score_sample(kern, _XML_WITH_DYNAMICS, ScoreConfig(ignore_dynamic=False))
+        with_flag, _ = score_sample(kern, _XML_WITH_DYNAMICS, ScoreConfig(ignore_dynamic=True))
+
+        self.assertGreater(without_flag.ned, 0.0)
+        self.assertEqual(with_flag.ned, 0.0)

@@ -105,6 +105,7 @@ def main() -> None:
         kern_parser=args.kern_parser,
         xml_parser=args.xml_parser,
         ignore_unreliable_articulation=True,
+        ignore_dynamic=True,
     )
 
     if args.update:

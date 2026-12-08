@@ -46,6 +46,7 @@ class ScoreConfig:
     kern_parser: str = "native"
     xml_parser: str = "native"
     ignore_unreliable_articulation: bool = False
+    ignore_dynamic: bool = False
     notes_and_rests_only: bool = False
 
     def __post_init__(self) -> None:
@@ -90,6 +91,8 @@ class TokenEvent(TypedDict):
 # Confirmed by an audit of all 112 samples (grep each kern for every articulation
 # character humdrum_kern_parser.py recognizes):
 #   staccato ('), staccatissimo (`), turn (S or $): ZERO occurrences in ALL 112 samples
+#   dynamics (**dynam): ZERO occurrences in ALL 112 samples (and humdrum_kern_parser.py
+#     does not parse **dynam), so tools that emit <dynamics> are otherwise penalised.
 #   accent (^), arpeggiate (:), fermata (;), trill/mordent (t/T/m/M): present normally
 #     (e.g. accent: 377 occurrences across 96/112 samples) - these are NOT excluded
 # Concrete, independently-checkable proof for staccato specifically: sample 79
@@ -156,6 +159,21 @@ def _strip_articulation_from_parts(
     return result
 
 
+def _strip_dynamic_from_parts(
+    parts: list[list[EncodedSymbol]],
+) -> list[list[EncodedSymbol]]:
+    """Native-path counterpart to _strip_dynamic_from_score below: drops dynamic tokens."""
+    result = []
+    for part in parts:
+        new_part = []
+        for s in part:
+            if s.rhythm.startswith("dynamic") or s.articulation.startswith("dynamic"):
+                continue
+            new_part.append(s)
+        result.append(new_part)
+    return result
+
+
 def _notes_and_rests_only(parts: list[list[EncodedSymbol]]) -> list[list[EncodedSymbol]]:
     """Keeps only notes, rests and chord links, without articulation and slur."""
     result = []
@@ -187,6 +205,16 @@ def _strip_articulation_from_score(score: "m21.stream.Score") -> None:
             a for a in n.articulations if not isinstance(a, unreliable_articulations)
         ]
         n.expressions = [e for e in n.expressions if not isinstance(e, unreliable_expressions)]
+
+
+def _strip_dynamic_from_score(score: "m21.stream.Score") -> None:
+    """Remove dynamic marks and hairpins before musicdiff scoring."""
+    import music21.dynamics as m21_dynamics  # noqa: PLC0415
+
+    dynamic_classes = (m21_dynamics.Dynamic, m21_dynamics.DynamicWedge)
+    for d in list(score.recurse().getElementsByClass(dynamic_classes)):
+        if d.activeSite is not None:
+            d.activeSite.remove(d)
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +452,9 @@ def _parse_output(
     if config.ignore_unreliable_articulation:
         gt_parts = _strip_articulation_from_parts(gt_parts)
         pred_parts = _strip_articulation_from_parts(pred_parts)
+    if config.ignore_dynamic:
+        gt_parts = _strip_dynamic_from_parts(gt_parts)
+        pred_parts = _strip_dynamic_from_parts(pred_parts)
     if config.notes_and_rests_only:
         gt_parts = _notes_and_rests_only(gt_parts)
         pred_parts = _notes_and_rests_only(pred_parts)
@@ -718,7 +749,10 @@ def _same_attribute(a: object, b: object) -> bool:
 
 
 def _musicdiff_parse_scores(
-    kern_text: str, raw_output: str, ignore_unreliable_articulation: bool = False
+    kern_text: str,
+    raw_output: str,
+    ignore_unreliable_articulation: bool = False,
+    ignore_dynamic: bool = False,
 ) -> tuple:
     """Parse kern ground truth and tool output into music21 Score objects.
 
@@ -773,11 +807,17 @@ def _musicdiff_parse_scores(
     if ignore_unreliable_articulation:
         _strip_articulation_from_score(gt_score)
         _strip_articulation_from_score(pred_score)
+    if ignore_dynamic:
+        _strip_dynamic_from_score(gt_score)
+        _strip_dynamic_from_score(pred_score)
     return gt_score, pred_score
 
 
 def _musicdiff_ned_for_sample(
-    kern_text: str, raw_output: str, ignore_unreliable_articulation: bool = False
+    kern_text: str,
+    raw_output: str,
+    ignore_unreliable_articulation: bool = False,
+    ignore_dynamic: bool = False,
 ) -> NedResult:
     """Compute OMR-NED using musicdiff's full structural comparison (DetailLevel.Default).
 
@@ -792,7 +832,7 @@ def _musicdiff_ned_for_sample(
     from musicdiff.comparison import Comparison  # noqa: PLC0415
 
     gt_score, pred_score = _musicdiff_parse_scores(
-        kern_text, raw_output, ignore_unreliable_articulation
+        kern_text, raw_output, ignore_unreliable_articulation, ignore_dynamic
     )
 
     ann_gt: AnnScore = AnnScore(gt_score)
@@ -822,7 +862,10 @@ def _musicdiff_ned_for_sample(
 
 
 def _musicdiff_detailed_ned_for_sample(
-    kern_text: str, raw_output: str, ignore_unreliable_articulation: bool = False
+    kern_text: str,
+    raw_output: str,
+    ignore_unreliable_articulation: bool = False,
+    ignore_dynamic: bool = False,
 ) -> NedResult:
     """Compute OMR-NED with per-component breakdown using multiple musicdiff DetailLevel runs.
 
@@ -847,7 +890,7 @@ def _musicdiff_detailed_ned_for_sample(
     from musicdiff.detaillevel import DetailLevel  # noqa: PLC0415
 
     gt_score, pred_score = _musicdiff_parse_scores(
-        kern_text, raw_output, ignore_unreliable_articulation
+        kern_text, raw_output, ignore_unreliable_articulation, ignore_dynamic
     )
 
     def _compare(dl: int) -> tuple[int, int, int, int]:
@@ -908,14 +951,16 @@ def score_sample(
     if config.xml_parser == "musicdiff":
         _musicdiff_register_once()
         return (
-            _musicdiff_ned_for_sample(kern_text, raw_output, config.ignore_unreliable_articulation),
+            _musicdiff_ned_for_sample(
+                kern_text, raw_output, config.ignore_unreliable_articulation, config.ignore_dynamic
+            ),
             [],
         )
     elif config.xml_parser == "musicdiff_detailed":
         _musicdiff_register_once()
         return (
             _musicdiff_detailed_ned_for_sample(
-                kern_text, raw_output, config.ignore_unreliable_articulation
+                kern_text, raw_output, config.ignore_unreliable_articulation, config.ignore_dynamic
             ),
             [],
         )
