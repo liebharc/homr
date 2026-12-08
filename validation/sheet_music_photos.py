@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 from validation.ned_benchmark import Sample, run_benchmark, update_ned_scores
+from validation.ned_score import ScoreConfig
 from validation.tools import TOOLS
 
 _REPO_URL = "https://github.com/liebharc/sheet-music-photos.git"
@@ -121,14 +122,17 @@ def main() -> None:
     )
     args = parser.parse_args()
     output_db = args.output or f"sheet-music-photos_{args.tool}.db"
+    score_config = ScoreConfig(
+        xml_parser=args.xml_parser,
+        notes_and_rests_only=True,
+    )
 
     if args.update:
         update_ned_scores(
             output_db,
             verbose=args.verbose,
-            xml_parser=args.xml_parser,
             limit=args.limit,
-            notes_and_rests_only=True,
+            score_config=score_config,
         )
         return
 
@@ -144,8 +148,7 @@ def main() -> None:
             output_db=output_db,
             continue_run=args.continue_run,
             batch_size=args.batch_size,
-            xml_parser=args.xml_parser,
-            notes_and_rests_only=True,
+            score_config=score_config,
         )
 
 
