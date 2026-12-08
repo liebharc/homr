@@ -6,7 +6,7 @@ OMR-NED benchmark framework.
 Three parts are kept distinct and swappable:
   - Data source  (smb.py, polish-scores.py, ...) - yields (sample_id, kern_text, image)
   - Tool         (tools.py)                      - (kern_text, image) -> output_text
-  - Check        (ned_score.py)                  - compute_ned + NedResult
+  - Check        (ned_score.py)                  - score_sample + NedResult
 
 Tools may return MusicXML or **kern; the format is auto-detected and parsed directly
 - no intermediate conversion.  The raw tool output is stored as-is in the database.
@@ -123,9 +123,9 @@ def _record_failure(
 
 def update_ned_scores(
     output_db: str,
+    score_config: ScoreConfig,
     verbose: bool = False,
     limit: int | None = None,
-    score_config: ScoreConfig | None = None,
 ) -> None:
     """Recompute NED for all samples with stored actual_text using the current parsers.
 
@@ -133,7 +133,6 @@ def update_ned_scores(
     since there is no output to re-parse.
     limit: if set, process at most this many samples.
     """
-    cfg = score_config or ScoreConfig()
     db = BenchmarkDB(output_db)
     query = (
         "SELECT sample_id, kern_text, actual_text FROM samples"
@@ -150,7 +149,7 @@ def update_ned_scores(
 
     for sample_id, kern_text, actual_text in rows:
         try:
-            result, events = score_sample(kern_text, actual_text, cfg)
+            result, events = score_sample(kern_text, actual_text, score_config)
             db.write_success(sample_id, kern_text, actual_text, result, events)
 
             results.append(result)
@@ -215,11 +214,11 @@ def run_benchmark(
     tool: Callable[[str, Path | None], str],
     num_workers: int,
     output_db: str,
+    score_config: ScoreConfig,
     limit: int | None = None,
     verbose: bool = False,
     continue_run: bool = False,
     batch_size: int = 10,
-    score_config: ScoreConfig | None = None,
 ) -> None:
     """
     Wire data source, tool, and check together.
@@ -229,11 +228,10 @@ def run_benchmark(
                   If the tool has a batch_run() method, samples are processed in chunks of
                   batch_size (useful for homr which loads model weights once per chunk).
     output_db:    path to a SQLite file; written fresh by default, or appended with continue_run
+    score_config: parser and filtering options for NED scoring
     continue_run: if True, skip sample_ids already present in output_db
     batch_size:   number of samples per batch_run() call (default 10)
-    score_config: parser and filtering options for NED scoring
     """
-    cfg = score_config or ScoreConfig()
     skip_ids: set[str] = set()
 
     if not continue_run and os.path.exists(output_db):
@@ -308,7 +306,7 @@ def run_benchmark(
                                 sample.raw_output,
                                 results,
                                 db,
-                                cfg,
+                                score_config,
                             )
                     except Exception as e:  # noqa: BLE001
                         _record_failure(
@@ -338,7 +336,7 @@ def run_benchmark(
                         sample.raw_output,
                         results,
                         db,
-                        cfg,
+                        score_config,
                     )
             except Exception as e:  # noqa: BLE001
                 _record_failure(

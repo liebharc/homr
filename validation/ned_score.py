@@ -5,7 +5,7 @@ Supports two scoring backends:
   - Native token-based comparison (fast, kern-specific component breakdown)
   - musicdiff structural comparison (slower, more robust cross-format alignment)
 
-Public API: compute_ned, score_sample, ScoreConfig, NedResult, TokenEvent
+Public API: score_sample, ScoreConfig, NedResult, TokenEvent
 """
 
 import contextlib
@@ -416,24 +416,15 @@ def _score_parts(text: str, kern_parser: str, xml_parser: str) -> list[list[Enco
 def _parse_output(
     kern_text: str,
     raw_output: str,
-    kern_parser: str = "native",
-    xml_parser: str = "native",
-    ignore_unreliable_articulation: bool = False,
-    notes_and_rests_only: bool = False,
+    config: ScoreConfig,
 ) -> tuple[list[list[EncodedSymbol]], list[list[EncodedSymbol]]]:
-    """Parse ground truth (kern or MusicXML) and tool raw output into per-part token lists.
-
-    ignore_unreliable_articulation: see "Known ground-truth reliability exceptions"
-    above - opt-in only, set by callers benchmarking datasets with confirmed-unreliable
-    articulation ground truth.
-    notes_and_rests_only: compare only notes and rests by rhythm, pitch and lift.
-    """
-    gt_parts = _score_parts(kern_text, kern_parser, xml_parser)
-    pred_parts = _score_parts(raw_output, kern_parser, xml_parser)
-    if ignore_unreliable_articulation:
+    """Parse ground truth (kern or MusicXML) and tool raw output into per-part token lists."""
+    gt_parts = _score_parts(kern_text, config.kern_parser, config.xml_parser)
+    pred_parts = _score_parts(raw_output, config.kern_parser, config.xml_parser)
+    if config.ignore_unreliable_articulation:
         gt_parts = _strip_articulation_from_parts(gt_parts)
         pred_parts = _strip_articulation_from_parts(pred_parts)
-    if notes_and_rests_only:
+    if config.notes_and_rests_only:
         gt_parts = _notes_and_rests_only(gt_parts)
         pred_parts = _notes_and_rests_only(pred_parts)
     return gt_parts, pred_parts
@@ -608,19 +599,6 @@ def _alignment_events(
             for k in range(n_sub, n_act):
                 events.append(_make_event(staff, "insert", None, actual[j1 + k]))
     return events
-
-
-def compute_ned(
-    kern_text: str, raw_output: str, ignore_unreliable_articulation: bool = False
-) -> NedResult:
-    """Compute OMR-NED between kern ground truth and tool output (MusicXML or **kern).
-
-    ignore_unreliable_articulation: see "Known ground-truth reliability exceptions" above.
-    """
-    kern_parts, pred_parts = _parse_output(
-        kern_text, raw_output, ignore_unreliable_articulation=ignore_unreliable_articulation
-    )
-    return _ned_from_parts(kern_parts, pred_parts)
 
 
 # ---------------------------------------------------------------------------
@@ -924,30 +902,23 @@ def _musicdiff_detailed_ned_for_sample(
 def score_sample(
     kern_text: str,
     raw_output: str,
-    config: ScoreConfig | None = None,
+    config: ScoreConfig,
 ) -> tuple[NedResult, list[TokenEvent]]:
     """Score a single sample according to config, returning (NedResult, token_events)."""
-    cfg = config or ScoreConfig()
-    if cfg.xml_parser == "musicdiff":
+    if config.xml_parser == "musicdiff":
         _musicdiff_register_once()
         return (
-            _musicdiff_ned_for_sample(kern_text, raw_output, cfg.ignore_unreliable_articulation),
+            _musicdiff_ned_for_sample(kern_text, raw_output, config.ignore_unreliable_articulation),
             [],
         )
-    if cfg.xml_parser == "musicdiff_detailed":
+    elif config.xml_parser == "musicdiff_detailed":
         _musicdiff_register_once()
         return (
             _musicdiff_detailed_ned_for_sample(
-                kern_text, raw_output, cfg.ignore_unreliable_articulation
+                kern_text, raw_output, config.ignore_unreliable_articulation
             ),
             [],
         )
-    kern_parts, xml_parts = _parse_output(
-        kern_text,
-        raw_output,
-        cfg.kern_parser,
-        cfg.xml_parser,
-        cfg.ignore_unreliable_articulation,
-        cfg.notes_and_rests_only,
-    )
-    return _ned_from_parts(kern_parts, xml_parts), _events_for_parts(kern_parts, xml_parts)
+    else:
+        kern_parts, xml_parts = _parse_output(kern_text, raw_output, config)
+        return _ned_from_parts(kern_parts, xml_parts), _events_for_parts(kern_parts, xml_parts)
