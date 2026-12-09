@@ -8,7 +8,6 @@ import xml.etree.ElementTree as ET
 
 from homr.music_xml import model as m
 from homr.music_xml.builder import PartBuilder
-from homr.music_xml.hidden_staff import hide_unused_lower_staff
 from homr.music_xml.passes import PASSES, shorten_measure_rests_in_pickup
 from homr.music_xml.tokens import TimeSignature
 from homr.music_xml.writer import write_part
@@ -57,11 +56,7 @@ def generate_xml(
         for complete in PASSES:
             complete(part)
     shorten_measure_rests_in_pickup(parts)
-    for part in parts:
-        written = write_part(part)
-        if part.has_two_staves:
-            hide_unused_lower_staff(written)
-        root.append(written)
+    root.extend(write_part(part) for part in parts)
     return root
 
 
