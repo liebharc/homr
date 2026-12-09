@@ -8,6 +8,7 @@ from homr import constants
 from homr.debug import Debug
 from homr.image_utils import crop_image_and_return_new_top
 from homr.model import MultiStaff, Staff
+from homr.note_head_snapping import snap_to_note_heads
 from homr.number_recognition import read_numbers
 from homr.point_mapping import PointMapping, chain, identity, undo_crop, undo_resize
 from homr.simple_logging import eprint
@@ -243,10 +244,16 @@ def parse_staff_image(
     eprint("Running TrOmr inference on staff image", index)
     result = parse_staff_tromr(staff_image=staff_image, staff=transformed_staff, config=config)
     result = read_numbers(staff_image, result, transformed_staff)
-    for symbol in result:
-        center = _get_symbol_center(symbol)
-        if center is not None:
-            symbol.image_coordinates = page_to_input_image(staff_to_page(center))
+    centers = [_get_symbol_center(symbol) for symbol in result]
+    page_points = snap_to_note_heads(
+        result,
+        [staff_to_page(center) if center is not None else None for center in centers],
+        [note.center for note in staff.get_notes()],
+        staff.average_unit_size,
+    )
+    for symbol, point in zip(result, page_points, strict=True):
+        if point is not None:
+            symbol.image_coordinates = page_to_input_image(point)
     if debug.debug:
         result_image = staff_image.copy()
         for i, symbol in enumerate(result):
