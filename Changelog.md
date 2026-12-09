@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented here.
 
-## [Unreleased]
+## [1.0.0]
 
 ### Added
 
@@ -19,6 +19,7 @@ All notable changes to this project will be documented here.
 - Faster recognition.
 - New model, trained without the PrIMuS and MuseTrainer datasets, with more PDMX scores
   and with part of the images rendered by Verovio.
+- [License exception for closed source apps](https://github.com/liebharc/homr/blob/main/LICENSE_EXCEPTION.md)
 
 ### Fixed
 

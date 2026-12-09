@@ -93,6 +93,7 @@ class BenchmarkDB:
         result: NedResult,
         events: list[TokenEvent],
     ) -> None:
+        self._conn.execute(_DELETE_EVENTS, (sample_id,))
         self._conn.execute(
             _INSERT_SAMPLE,
             (
