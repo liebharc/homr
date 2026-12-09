@@ -99,6 +99,30 @@ This validation provides a **more representative indication of overall system pe
 
 Implementation: `rate_validation_result.py`
 
+# Run 647 - discarded
+
+Commit: 0999fc81656a5aec500303460dd4e00b99b5b1f3
+Day: 28 November
+System Level: 6.5 diffs, SER: 4.1%
+Polish scores: 13.61%
+SMB scores: 12.46%
+SMP scores: 4.74%
+
+Run 645 plus horizontal 1xk depthwise strip convolutions (k = 11, 21) in the encoder's stage 2. Slightly better than Run 617, but training takes 3x as long, so not worth it.
+
+# Run 645 - discarded
+
+Commit: 909f5bfbfb5bb24410699126077f61a98f83883b
+Day: 28 November
+System Level: 6.6 diffs, SER: 4.0%
+Polish scores: 13.95%
+SMB scores: 12.52%
+SMP scores: 4.66%
+
+https://github.com/liebharc/homr/pull/237
+
+Halves the vertical stride of encoder stage 2 with dilated convolutions, so the encoder output has 32 instead of 16 rows for the pitch. About the same as Run 617.
+
 # Run 617
 Commit: b37c78a93962ecd3b4d64c17c1e4e9452e695497
 Day: 25 November
