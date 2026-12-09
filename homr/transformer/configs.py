@@ -98,6 +98,8 @@ class Config:
         self.num_position_tokens = len(self.vocab.position)
         self.encoder_structure = "convnext"
         self.encoder_depth = 8
+        # Horizontal 1xk depthwise strips added to the stage 2 blocks, for context along the staff
+        self.encoder_strip_kernels = [11, 21]
         self.backbone_layers = [3, 4, 6, 3]
         self.encoder_dim = 512
         # encoder_h_dim balances how many dimensions the
@@ -141,6 +143,7 @@ class Config:
             "nonote_token": self.nonote_token,
             "encoder_structure": self.encoder_structure,
             "encoder_depth": self.encoder_depth,
+            "encoder_strip_kernels": self.encoder_strip_kernels,
             "backbone_layers": self.backbone_layers,
             "encoder_dim": self.encoder_dim,
             "encoder_heads": self.encoder_heads,
