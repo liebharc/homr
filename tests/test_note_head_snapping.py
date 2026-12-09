@@ -18,7 +18,30 @@ def chord() -> EncodedSymbol:
     return EncodedSymbol("chord")
 
 
+def barline() -> EncodedSymbol:
+    return EncodedSymbol("barline")
+
+
 class TestSnapToNoteHeads(unittest.TestCase):
+    def test_a_measure_whose_attention_trails_takes_its_heads_by_order(self) -> None:
+        # Ingen ensam: from the second note on, the attention sits nearer the head
+        # before than its own, and matched by distance each note took that one.
+        attention = [1058.0, 1083.0, 1190.0, 1226.0, 1349.0]
+        heads = [1066.0, 1128.0, 1208.0, 1282.0, 1368.0]
+        symbols = [barline(), rest(), *[note() for _ in attention], barline()]
+        points = [(997.0, 50.0), (1029.0, 50.0)] + [(x, 50.0) for x in attention]
+        points.append((1404.0, 50.0))
+        snapped = snap_to_note_heads(symbols, list(points), [(x, 50.0) for x in heads], 15.5)
+        self.assertEqual([point[0] for point in snapped[2:7]], heads)  # type: ignore[index]
+
+    def test_a_measure_with_a_head_too_many_is_left_to_distance(self) -> None:
+        # A head the notes don't account for: order can't say which one is extra.
+        symbols = [barline(), note(), note(), barline()]
+        points = [(0.0, 50.0), (96.0, 50.0), (196.0, 50.0), (300.0, 50.0)]
+        heads = [(100.0, 50.0), (150.0, 50.0), (200.0, 50.0)]
+        snapped = snap_to_note_heads(symbols, list(points), heads, UNIT)
+        self.assertEqual(snapped[1:3], [(100.0, 50.0), (200.0, 50.0)])
+
     def test_a_note_left_of_its_head_moves_onto_it(self) -> None:
         snapped = snap_to_note_heads(
             [note(), note()], [(96.0, 52.0), (196.0, 48.0)], [(100.0, 50.0), (200.0, 50.0)], UNIT

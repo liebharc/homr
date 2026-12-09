@@ -136,6 +136,37 @@ def _order_crowds(matched: dict[int, int], crowds: list[list[int]]) -> None:
                 break
 
 
+def _is_bar(symbol: EncodedSymbol) -> bool:
+    return "barline" in symbol.rhythm or symbol.rhythm.startswith("repeat")
+
+
+def _order_measures(
+    matched: dict[int, int],
+    columns: list[list[int]],
+    symbols: list[EncodedSymbol],
+    points: list[Point | None],
+    head_xs: list[float],
+) -> None:
+    """
+    Matches the note columns of each measure by order where as many head columns lie
+    between its barlines. The attention can trail the notes by a whole note head over a
+    few notes in a row: matched by distance, each takes the head of the note before it.
+    """
+    bars = [i for i, symbol in enumerate(symbols) if _is_bar(symbol) and points[i] is not None]
+    if not bars:
+        return  # without a barline, nothing tells the measures apart
+    edges = [(-1, float("-inf"))] + [(i, points[i][0]) for i in bars]  # type: ignore[index]
+    edges.append((len(symbols), float("inf")))
+    for (start, left), (end, right) in zip(edges, edges[1:], strict=False):
+        inside = [c for c, column in enumerate(columns) if start < column[0] < end]
+        heads = [h for h, x in enumerate(head_xs) if left < x < right]
+        if not inside or len(inside) != len(heads):
+            continue
+        for c in [c for c, h in matched.items() if h in heads and c not in inside]:
+            del matched[c]
+        matched.update(zip(inside, heads, strict=True))
+
+
 def _assign(
     members: list[int],
     heads: list[Point],
@@ -204,6 +235,7 @@ def snap_to_note_heads(
     matched = {i: j for i, j in pairs if abs(xs[i] - head_xs[j]) <= MAX_DISTANCE * unit_size}
 
     _order_crowds(matched, _crowds(xs, unit_size))
+    _order_measures(matched, columns, symbols, points, head_xs)
 
     anchors = sorted(matched.items())
     for (before, head_before), (after, head_after) in zip(anchors, anchors[1:], strict=False):
