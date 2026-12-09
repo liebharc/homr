@@ -58,6 +58,42 @@ class TestSnapToNoteHeads(unittest.TestCase):
         )
         self.assertEqual(snapped[1], (110.0, 50.0))
 
+    def test_two_notes_the_attention_puts_on_one_spot_take_the_heads_in_order(self) -> None:
+        # The attention points both middle notes at the first one's head; the second
+        # one's head lies 5 unit sizes on. Their order says which head is whose.
+        snapped = snap_to_note_heads(
+            [note(), note("D5"), note("C5"), note()],
+            [(100.0, 50.0), (150.0, 40.0), (151.0, 45.0), (250.0, 50.0)],
+            [(104.0, 50.0), (154.0, 40.0), (205.0, 45.0), (254.0, 50.0)],
+            UNIT,
+        )
+        self.assertEqual(snapped, [(104.0, 50.0), (154.0, 40.0), (205.0, 45.0), (254.0, 50.0)])
+
+    def test_crowded_notes_take_back_the_head_the_next_note_was_pushed_onto(self) -> None:
+        # One of the crowded notes is left without a head, so the next note is matched to
+        # the head of the second crowded one. One note further out, the order is clear.
+        snapped = snap_to_note_heads(
+            [note(), note(), note(), note(), note()],
+            [(100.0, 50.0), (150.0, 50.0), (151.0, 50.0), (210.0, 50.0), (400.0, 50.0)],
+            [(104.0, 50.0), (154.0, 50.0), (204.0, 50.0), (265.0, 50.0), (404.0, 50.0)],
+            UNIT,
+        )
+        self.assertEqual(
+            [point[0] for point in snapped if point], [104.0, 154.0, 204.0, 265.0, 404.0]
+        )
+
+    def test_crowded_notes_keep_clear_of_the_heads_around_them(self) -> None:
+        # A note the transformer doubled: one head for the two crowded notes. The next
+        # head stays with the next note.
+        snapped = snap_to_note_heads(
+            [note(), note(), note(), note()],
+            [(100.0, 50.0), (150.0, 50.0), (151.0, 50.0), (200.0, 50.0)],
+            [(104.0, 50.0), (154.0, 50.0), (204.0, 50.0)],
+            UNIT,
+        )
+        self.assertEqual(snapped[3], (204.0, 50.0))
+        self.assertIn((154.0, 50.0), snapped[1:3])
+
     def test_a_note_without_a_head_keeps_its_position(self) -> None:
         snapped = snap_to_note_heads(
             [note(), note()], [(96.0, 50.0), (300.0, 50.0)], [(100.0, 50.0)], UNIT

@@ -102,6 +102,40 @@ def _align(xs: list[float], targets: list[float], unit_size: float) -> list[tupl
     return pairs
 
 
+def _crowds(xs: list[float], unit_size: float) -> list[list[int]]:
+    """
+    Runs of note columns, one after the other, which the attention puts closer together
+    than COLUMN_WIDTH. Two columns can't share a position, so there the attention lost
+    track of at least one of them, and it can't say which.
+    """
+    runs: list[list[int]] = []
+    for i in range(len(xs)):
+        if runs and abs(xs[i] - xs[i - 1]) < COLUMN_WIDTH * unit_size:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    return [run for run in runs if len(run) > 1]
+
+
+def _order_crowds(matched: dict[int, int], crowds: list[list[int]]) -> None:
+    """
+    Matches each crowd of note columns (see _crowds) by order: when as many head columns lie
+    between the heads of two matched neighbors as note columns between them, they pair up
+    left to right. Where a crowd stole a head, the neighbor after it may have been pushed
+    onto the next head too, so the neighbors may be up to one column further out.
+    """
+    crowded = {i for crowd in crowds for i in crowd}
+    for crowd in crowds:
+        for further_left, further_right in ((0, 0), (0, 1), (1, 0), (1, 1)):
+            before, after = crowd[0] - 1 - further_left, crowd[-1] + 1 + further_right
+            if {before, after} & crowded or before not in matched or after not in matched:
+                continue
+            between = range(matched[before] + 1, matched[after])
+            if len(between) == after - before - 1:
+                matched.update(zip(range(before + 1, after), between, strict=True))
+                break
+
+
 def _assign(
     members: list[int],
     heads: list[Point],
@@ -149,9 +183,11 @@ def snap_to_note_heads(
     note head moved onto that head. points and heads are in the same coordinates.
 
     A note is matched when its column is at most MAX_DISTANCE from its head column, or when
-    it is the only note column between two matched neighbors and exactly one head column
-    lies between theirs: then the order of the notes leaves no other choice, however far
-    the attention strayed. Everything else keeps its position, rests always do.
+    the order of the notes leaves no other choice, however far the attention strayed: when
+    as many head columns lie between the heads of two matched neighbors as note columns
+    between them. That is checked for a single note column, and for a crowd of them, whose
+    own matches can't be trusted (see _order_crowds). Everything else keeps its position,
+    rests always do.
     """
     columns = _note_columns(symbols, points)
     head_columns = _head_columns(heads, unit_size)
@@ -166,6 +202,8 @@ def snap_to_note_heads(
     head_xs = [sum(head[0] for head in column) / len(column) for column in head_columns]
     pairs = _align(xs, head_xs, unit_size)
     matched = {i: j for i, j in pairs if abs(xs[i] - head_xs[j]) <= MAX_DISTANCE * unit_size}
+
+    _order_crowds(matched, _crowds(xs, unit_size))
 
     anchors = sorted(matched.items())
     for (before, head_before), (after, head_after) in zip(anchors, anchors[1:], strict=False):
