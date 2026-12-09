@@ -452,6 +452,39 @@ barline . . . . ."""
             else:
                 self.assertGreaterEqual(v, 5)
 
+    def test_lower_staff_is_hidden_on_systems_without_it(self) -> None:
+        # A lead sheet whose second system adds a piano part
+        lead_sheet_then_piano = """clef_G2 _ _ _ _ upper
+timeSignature/4 . . . . .
+note_1 G4 _ _ _ upper
+barline . . . . .
+newline . . . . .
+clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+note_1 E4 _ _ _ upper&note_1 C3 _ _ _ lower
+barline . . . . ."""
+        tokens = read_token_lines(lead_sheet_then_piano.splitlines())
+        xml = generate_xml(XmlGeneratorArguments(), [tokens], "")
+        measures = xml.findall("part/measure")
+        self.assertEqual(len(measures), 2)
+        shown = [
+            [d.get("print-object") for d in m.findall("attributes/staff-details[@number='2']")]
+            for m in measures
+        ]
+        self.assertEqual(shown, [["no"], ["yes"]])
+        # The lower staff has its clef from the start
+        first_clefs = [c.get("number") for c in measures[0].findall("attributes/clef")]
+        self.assertEqual(first_clefs, ["1", "2"])
+        self.assertEqual(measures[0].findtext("attributes/clef[@number='2']/sign"), "F")
+
+    def test_a_grand_staff_throughout_hides_nothing(self) -> None:
+        grandstaff = """clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+timeSignature/4 . . . . .
+note_1 E4 _ _ _ upper&note_1 C3 _ _ _ lower
+barline . . . . ."""
+        tokens = read_token_lines(grandstaff.splitlines())
+        xml = generate_xml(XmlGeneratorArguments(), [tokens], "")
+        self.assertEqual(xml.findall("part/measure/attributes/staff-details"), [])
+
     def test_two_voices_on_the_same_staff(self) -> None:
         two_voices = """clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
 keySignature_0 . . . . .
