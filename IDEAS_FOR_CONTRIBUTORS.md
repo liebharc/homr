@@ -100,8 +100,7 @@ To add new symbols, you should first understand the [TrOMR architecture as descr
 | Dotted notes                            | ✓                                  | -                                                                                     |
 | Tuplets                                 | ✓                                  | Tuplets whose kern duration isn't a whole number, e.g. duplets in 6/8, can't be encoded. Training skips scores with them |
 | Rests                                   | ✓, multirests with max 10 measures | Consider alternative encoding to handle larger values without bloating the vocabulary |
-| Slurs / Ties                            | ✓                                  |
--                                                                                     |
+| Slurs / Ties                            | ✓                                  | -                                                                                     |
 | Articulation, Fermata                   | ✓                                  | -                                                                                     |
 | Repeats, codas, da capo, volta brackets | ✓                                  | -                                                                                     |
 | Glissando                               | ✗                                  | Add `glis_start`, `glis_end` to articulation vocabulary                               |

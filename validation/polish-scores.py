@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from validation.ned_benchmark import Sample, run_benchmark, update_ned_scores
+from validation.ned_score import ScoreConfig
 from validation.tools import TOOLS
 
 
@@ -100,15 +101,19 @@ def main() -> None:
     )
     args = parser.parse_args()
     output_db = args.output or f"polish-scores_{args.tool}.db"
+    score_config = ScoreConfig(
+        kern_parser=args.kern_parser,
+        xml_parser=args.xml_parser,
+        ignore_unreliable_articulation=True,
+        ignore_dynamic=True,
+    )
 
     if args.update:
         update_ned_scores(
             output_db,
             verbose=args.verbose,
-            kern_parser=args.kern_parser,
-            xml_parser=args.xml_parser,
             limit=args.limit,
-            ignore_unreliable_articulation=True,
+            score_config=score_config,
         )
         return
 
@@ -123,9 +128,7 @@ def main() -> None:
             output_db=output_db,
             continue_run=args.continue_run,
             batch_size=args.batch_size,
-            kern_parser=args.kern_parser,
-            xml_parser=args.xml_parser,
-            ignore_unreliable_articulation=True,
+            score_config=score_config,
         )
 
 

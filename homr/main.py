@@ -78,6 +78,10 @@ class InvalidProgramArgumentException(Exception):
     """Raise this exception for issues which the user can address."""
 
 
+class NoStaffDetectedError(Exception):
+    """The page has no staff."""
+
+
 class GpuSupport(Enum):
     No = "no"
     AUTO = "auto"
@@ -294,7 +298,7 @@ def detect_single_staffs(image_path: str, config: ProcessingConfig) -> SingleSta
     else:
         unit_size = estimate_unit_size_from_clefs(symbols.staff_fragments, symbols.clefs_keys)
         if unit_size is None:
-            raise Exception("No noteheads or clefs found")
+            raise NoStaffDetectedError("No noteheads or clefs found")
         average_note_head_height = unit_size
     eprint("Average note head height: " + str(average_note_head_height))
 
@@ -322,7 +326,7 @@ def detect_single_staffs(image_path: str, config: ProcessingConfig) -> SingleSta
         predictions.symbols,
     )
     if len(staffs) == 0:
-        raise Exception("No staffs found")
+        raise NoStaffDetectedError("No staffs found")
 
     debug.write_bounding_boxes_alternating_colors("staffs", staffs)
     add_bar_lines_to_staffs(staffs, bar_line_boxes)
@@ -463,16 +467,23 @@ def run_homr(
             times = last_time_signatures(ET.parse(xml_path).getroot())  # noqa: S314
             eprint("Finished", image_file)
         except Exception as e:
+            if isinstance(e, NoStaffDetectedError):
+                eprint(f"Skipping empty page ({image_file}): {e}")
+                continue
             eprint(f"An error occurred while processing {image_file}: {e}")
             raise
 
-    if len(xml_paths) == len(images) and len(xml_paths) > 1:
+    if not xml_paths:
+        raise NoStaffDetectedError("No staffs found on any page")
+    output_path = replace_extension(images[0], ".musicxml")
+    if len(xml_paths) == 1:
+        if xml_paths[0] != output_path:
+            os.replace(xml_paths[0], output_path)
+    else:
         m, _, _ = process_concat(xml_paths)
         for path in xml_paths:
             if os.path.exists(path):
                 os.remove(path)
-        filename = os.path.splitext(images[0])[0]
-        output_path = f"{filename}.musicxml"
         ET.ElementTree(m).write(output_path, encoding="UTF-8", xml_declaration=True)
 
         eprint(f"Saved the generated musicxml at {output_path}")
@@ -623,7 +634,7 @@ def main() -> None:
         # After collectiong all images we run homr on them
         try:
             run_homr(images_to_combine, config, xml_generator_args)
-        except InvalidProgramArgumentException as e:
+        except (InvalidProgramArgumentException, NoStaffDetectedError) as e:
             eprint(str(e))
             sys.exit(2)
         except Exception:
