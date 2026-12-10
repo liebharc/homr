@@ -36,6 +36,15 @@ _FAST: list[Any] = [
 ]
 
 
+def paper_is_photo(test: Any) -> Any:
+    """The photo stands in for its erased paper: these tests are about what is measured, kept and
+    used again, and the eraser takes most of a run's time. The other runs here still erase."""
+    return mock.patch(
+        "training.omr_datasets.photo_maps.erased",
+        side_effect=lambda photo, *_, **__: photo.astype(np.float32),
+    )(test)
+
+
 def setUpModule() -> None:
     for patch in _FAST:
         patch.start()
@@ -351,7 +360,8 @@ class TestConvertPhotosRuns(unittest.TestCase):
         self.songs = broken + self.songs
         self.assertEqual(self.run_it(), 1)
 
-    def test_a_look_is_measured_once(self) -> None:
+    @paper_is_photo
+    def test_a_look_is_measured_once(self, _erased: mock.MagicMock) -> None:
         self.photo(23, "a.jpg")
         self.photo(24, "b.jpg")
         MEASURED.clear()
@@ -360,7 +370,8 @@ class TestConvertPhotosRuns(unittest.TestCase):
         self.assertEqual(len(MEASURED), 2)
         self.assertTrue((self.root / "maps" / f"a.look{LOOK_VERSION}.npz").exists())
 
-    def test_a_photo_failing_its_check_is_left_out(self) -> None:
+    @paper_is_photo
+    def test_a_photo_failing_its_check_is_left_out(self, _erased: mock.MagicMock) -> None:
         self.photo(23, "a.jpg")
         self.photo(24, "b.jpg")
         self.pictures = template_pages(Path(self.folder.name), (24,), failing=(24,))
@@ -374,7 +385,8 @@ class TestConvertPhotosRuns(unittest.TestCase):
         self.assertEqual(pages, ["a__000.jpg"])
         self.assertEqual(len(MEASURED), 2)  # the failure is remembered too
 
-    def test_a_missing_template_picture_leaves_the_photo_out(self) -> None:
+    @paper_is_photo
+    def test_a_missing_template_picture_leaves_the_photo_out(self, _erased: mock.MagicMock) -> None:
         self.photo(23, "a.jpg")
         self.photo(24, "b.jpg")
         (self.pictures / "T24.png").unlink()
@@ -383,7 +395,8 @@ class TestConvertPhotosRuns(unittest.TestCase):
             self.assertEqual(self.run_it(), 1)
         self.assertIn("b: left out, no template picture", said.getvalue())
 
-    def test_the_finer_maps_are_used_on_every_run(self) -> None:
+    @paper_is_photo
+    def test_the_finer_maps_are_used_on_every_run(self, _erased: mock.MagicMock) -> None:
         self.photo(23, "a.jpg")
         SEEN_MAPS.clear()
         for _ in range(2):
@@ -404,7 +417,8 @@ class TestConvertPhotosRuns(unittest.TestCase):
             coarse = float(saved["map_x"][500, 400])
         self.assertEqual(SEEN_MAPS, [coarse + 5, coarse + 5])
 
-    def test_a_missing_template_picture_is_not_remembered(self) -> None:
+    @paper_is_photo
+    def test_a_missing_template_picture_is_not_remembered(self, _erased: mock.MagicMock) -> None:
         self.photo(23, "a.jpg")
         self.photo(24, "b.jpg")
         (self.pictures / "T24.png").unlink()
@@ -413,7 +427,10 @@ class TestConvertPhotosRuns(unittest.TestCase):
         self.pictures = template_pages(Path(self.folder.name), (24,))
         self.assertEqual(self.run_it(), 2)
 
-    def test_a_look_saved_by_another_version_is_measured_again(self) -> None:
+    @paper_is_photo
+    def test_a_look_saved_by_another_version_is_measured_again(
+        self, _erased: mock.MagicMock
+    ) -> None:
         self.photo(23, "a.jpg")
         (self.root / "maps").mkdir(parents=True)
         (self.root / "maps" / "a.look.npz").write_bytes(b"made by an older version")
@@ -421,7 +438,10 @@ class TestConvertPhotosRuns(unittest.TestCase):
         self.assertEqual(self.run_it(), 1)
         self.assertEqual(len(MEASURED), 1)
 
-    def test_an_error_while_measuring_leaves_only_that_photo_out(self) -> None:
+    @paper_is_photo
+    def test_an_error_while_measuring_leaves_only_that_photo_out(
+        self, _erased: mock.MagicMock
+    ) -> None:
         self.photo(23, "a.jpg")
         said = io.StringIO()
         with contextlib.redirect_stderr(said), self.assertRaises(RuntimeError):  # no staves at all

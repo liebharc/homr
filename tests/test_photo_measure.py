@@ -35,6 +35,9 @@ from training.omr_datasets.photo_measure import (
 )
 
 SHAPE = (1000, 707)  # a photo of the whole page, about as fine as a real one per staff
+# a photo of the left half of the page at the same scale: fitting a look takes a third of the time
+HALF = (1000, 354)
+HALF_RIGHT = (FW - 1) / 2  # the flat x at its right edge
 SPACING = 42  # flat pixels between staff lines: 12 photo pixels
 STAFF_ONLY = (1500, 2200)  # flat x range of the first staff kept free of notes
 STAFF_TOPS = [400, 900, 1400, 1900, 2400, 2900]
@@ -68,9 +71,10 @@ def synthetic_print(seed: int = 0) -> NDArray:
     return page
 
 
-def page_maps(shape: tuple[int, int] = SHAPE) -> tuple[NDArray, NDArray]:
+def page_maps(shape: tuple[int, int] = SHAPE, right: float = FW - 1) -> tuple[NDArray, NDArray]:
+    """The maps of a photo of the page from its left edge to flat x `right`."""
     h, w = shape
-    qx, qy = np.meshgrid(np.linspace(0, FW - 1, w), np.linspace(0, FH - 1, h))
+    qx, qy = np.meshgrid(np.linspace(0, right, w), np.linspace(0, FH - 1, h))
     return qx.astype(np.float32), qy.astype(np.float32)
 
 
@@ -269,9 +273,9 @@ class TestFit(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.flat = synthetic_print()
-        cls.maps = page_maps()
-        cls.truth = true_look()
-        cls.usable = np.ones(SHAPE, bool)
+        cls.maps = page_maps(HALF, HALF_RIGHT)
+        cls.truth = true_look(HALF)
+        cls.usable = np.ones(HALF, bool)
         cls.bright = fit_look(
             cls.flat, cls.maps, photo_seen(cls.flat, cls.maps, cls.truth, 230), cls.usable
         )
@@ -298,19 +302,15 @@ class TestFit(unittest.TestCase):
         self.assertAlmostEqual(got.curve[0], 0.8, delta=0.05)
 
     def test_a_sharpened_photo_is_matched(self) -> None:
-        # a slightly narrower blur can stand in for some sharpening: what counts is the photo
-        sharpened = Look(
-            self.truth.blur,
-            self.truth.strength,
-            self.truth.skirt,
-            self.truth.curve,
-            sharpen=(0.25, 2.0),
-        )
-        seen = photo_seen(self.flat, self.maps, sharpened, 230)
-        got = fit_look(self.flat, self.maps, seen, self.usable)
+        # a slightly narrower blur can stand in for some sharpening: what counts is the photo.
+        # The whole page: on the half page, a fit without sharpening stays within the tolerance
+        maps, truth, usable = page_maps(), true_look(), np.ones(SHAPE, bool)
+        sharpened = Look(truth.blur, truth.strength, truth.skirt, truth.curve, sharpen=(0.25, 2.0))
+        seen = photo_seen(self.flat, maps, sharpened, 230)
+        got = fit_look(self.flat, maps, seen, usable)
         assert got is not None  # noqa: S101
-        known = known_print(self.flat, self.maps)
-        check = check_look(seen, draw_ink(self.flat, self.maps, got), known, self.usable)
+        known = known_print(self.flat, maps)
+        check = check_look(seen, draw_ink(self.flat, maps, got), known, usable)
         for name in ("line_width", "line_darkness", "line_ink", "solid"):
             self.assertAlmostEqual(getattr(check, name), 1.0, delta=TOLERANCE, msg=name)
         # sharpening and the skirt both change the paper beside the ink, and can't be told apart
@@ -331,7 +331,7 @@ class TestFit(unittest.TestCase):
     def test_small_leftover_shifts_are_not_taken_for_blur(self) -> None:
         # a bent page: shifts of a few pixels that change faster than the 96 px spots can follow
         # (real photos keep 0.5 px typically, 2-3 px at worst, after the first line-up)
-        h, w = SHAPE
+        h, w = HALF
         ys, xs = np.mgrid[:h, :w].astype(np.float32)
         jitter = (
             2.5 * np.sin(xs / 37.0) * np.cos(ys / 53.0),
@@ -346,19 +346,19 @@ class TestFit(unittest.TestCase):
         self.assertGreaterEqual(float((np.abs(ratio - 1) <= 0.1).mean()), 0.8, np.round(ratio, 2))
 
     def test_sparse_print_still_covers_the_page(self) -> None:
+        # the whole page: print on a quarter of the half page would be too little to measure
+        maps, truth, usable = page_maps(), true_look(), np.ones(SHAPE, bool)
         sparse = self.flat.copy()
         sparse[:, FW // 2 :] = 255
         sparse[FH // 2 :] = 255
-        got = fit_look(
-            sparse, self.maps, photo_seen(sparse, self.maps, self.truth, 230), self.usable
-        )
+        got = fit_look(sparse, maps, photo_seen(sparse, maps, truth, 230), usable)
         assert got is not None  # noqa: S101
         self.assertTrue(np.all(np.isfinite(got.blur)) and np.all(np.isfinite(got.strength)))
         tiny = np.full((FH, FW), 255, np.uint8)
         tiny[400:520, 300:900] = sparse[400:520, 300:900]
-        seen = photo_seen(tiny, self.maps, self.truth, 230)
-        self.assertLess(int(with_print(tiny, self.maps).sum()), MIN_SPOTS)
-        self.assertIsNone(fit_look(tiny, self.maps, seen, self.usable))
+        seen = photo_seen(tiny, maps, truth, 230)
+        self.assertLess(int(with_print(tiny, maps).sum()), MIN_SPOTS)
+        self.assertIsNone(fit_look(tiny, maps, seen, usable))
 
 
 def conditions_of(
@@ -487,8 +487,9 @@ class TestCheck(unittest.TestCase):
         self.assertAlmostEqual(fixed.curve[0], 0.8, delta=0.1)
 
     def test_measure_and_check_end_to_end(self) -> None:
-        true_maps = shifted_maps(self.maps, smooth_shift())
-        cond = conditions_of(self.flat, self.maps, self.look, true_maps)
+        maps = page_maps(HALF, HALF_RIGHT)
+        true_maps = shifted_maps(maps, smooth_shift(HALF))
+        cond = conditions_of(self.flat, maps, true_look(HALF), true_maps)
         start = time.time()
         result = measure_and_check(cond, self.flat)
         self.assertLess(time.time() - start, 120)
