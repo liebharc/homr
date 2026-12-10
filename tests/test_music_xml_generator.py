@@ -153,6 +153,53 @@ barline . . . . .""")
             [("1", "1", "start"), ("1", "1", "stop"), ("2", "2", "start"), ("2", "2", "stop")],
         )
 
+    def _measures_with_barlines_at(self, tokens_str: str, xs: list[float]) -> list[ET.Element]:
+        tokens = read_token_lines(tokens_str.splitlines())
+        barlines = [t for t in tokens if "barline" in t.rhythm or "repeat" in t.rhythm]
+        for token, x in zip(barlines, xs, strict=True):
+            token.coordinates = (x, 120.0)
+        xml = generate_xml(XmlGeneratorArguments(), [tokens], "")
+        return list(xml.iter("measure"))
+
+    EMPTY_MEASURES = """clef_G2 . . . . upper
+timeSignature/4 . . . . .
+note_1 C4 _ _ _ upper
+barline . . . . .
+barline . . . . .
+barline . . . . .
+note_1 D4 _ _ _ upper
+barline . . . . ."""
+
+    def test_empty_measures_between_distant_barlines_are_kept(self) -> None:
+        # Measures left empty for the player to fill in, each as wide as the others
+        measures = self._measures_with_barlines_at(self.EMPTY_MEASURES, [300, 520, 740, 960])
+        self.assertEqual(len(measures), 4)
+        self.assertEqual([len(_notes(m)) for m in measures], [1, 1, 1, 1])
+        self.assertIsNotNone(measures[1].find("note/rest[@measure='yes']"))
+        self.assertIsNotNone(measures[2].find("note/rest[@measure='yes']"))
+
+    def test_a_barline_read_twice_adds_no_empty_measure(self) -> None:
+        measures = self._measures_with_barlines_at(self.EMPTY_MEASURES, [300, 340, 380, 960])
+        self.assertEqual(len(measures), 2)
+
+    def test_without_coordinates_an_empty_measure_still_goes(self) -> None:
+        self.assertEqual(len(self._measures(self.EMPTY_MEASURES)), 2)
+
+    def test_the_first_barline_of_a_line_adds_no_empty_measure(self) -> None:
+        measures = self._measures_with_barlines_at(
+            """clef_G2 . . . . upper
+timeSignature/4 . . . . .
+note_1 C4 _ _ _ upper
+barline . . . . .
+newline . . . . .
+clef_G2 . . . . upper
+barline . . . . .
+note_1 D4 _ _ _ upper
+barline . . . . .""",
+            [1200, 400, 900],
+        )
+        self.assertEqual(len(measures), 2)
+
     def test_empty_pickup_measure_is_kept(self) -> None:
         # A part with nothing in the pickup measure still has the measure
         measures = self._measures("""clef_G2 . . . . upper
