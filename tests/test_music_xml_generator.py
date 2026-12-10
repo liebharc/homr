@@ -1,5 +1,7 @@
 # ruff: noqa: E501, S101
 
+import os
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -10,6 +12,7 @@ from homr.music_xml_generator import (
     generate_xml,
     last_time_signatures,
 )
+from homr.relieur import process_concat
 from homr.transformer.vocabulary import MULTIREST, EncodedSymbol
 from tests.music_xml_model import apply, read_part
 from training.omr_datasets.music_xml_parser import music_xml_string_to_tokens
@@ -451,6 +454,86 @@ barline . . . . ."""
                 self.assertLessEqual(v, 4)
             else:
                 self.assertGreaterEqual(v, 5)
+
+    def test_lower_staff_is_hidden_on_systems_without_it(self) -> None:
+        # A lead sheet whose second system adds a piano part
+        lead_sheet_then_piano = """clef_G2 _ _ _ _ upper
+timeSignature/4 . . . . .
+note_1 G4 _ _ _ upper
+barline . . . . .
+newline . . . . .
+clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+note_1 E4 _ _ _ upper&note_1 C3 _ _ _ lower
+barline . . . . ."""
+        tokens = read_token_lines(lead_sheet_then_piano.splitlines())
+        xml = generate_xml(XmlGeneratorArguments(), [tokens], "")
+        measures = xml.findall("part/measure")
+        self.assertEqual(len(measures), 2)
+        shown = [
+            [d.get("print-object") for d in m.findall("attributes/staff-details[@number='2']")]
+            for m in measures
+        ]
+        self.assertEqual(shown, [["no"], ["yes"]])
+        # The lower staff has its clef from the start
+        first_clefs = [c.get("number") for c in measures[0].findall("attributes/clef")]
+        self.assertEqual(first_clefs, ["1", "2"])
+        self.assertEqual(measures[0].findtext("attributes/clef[@number='2']/sign"), "F")
+
+    def test_a_grand_staff_throughout_hides_nothing(self) -> None:
+        grandstaff = """clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+timeSignature/4 . . . . .
+note_1 E4 _ _ _ upper&note_1 C3 _ _ _ lower
+barline . . . . ."""
+        tokens = read_token_lines(grandstaff.splitlines())
+        xml = generate_xml(XmlGeneratorArguments(), [tokens], "")
+        shown = [
+            d.get("print-object") for d in xml.findall("part/measure/attributes/staff-details")
+        ]
+        # Said once, at the start of the page
+        self.assertEqual(shown, ["yes"])
+
+    def test_a_resting_left_hand_keeps_its_staff(self) -> None:
+        # The lower staff is printed, with a whole rest in each measure
+        resting = """clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+timeSignature/4 . . . . .
+note_1 E4 _ _ _ upper&rest_1 . _ _ _ lower
+barline . . . . .
+newline . . . . .
+clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+note_1 G4 _ _ _ upper&rest_1 . _ _ _ lower
+barline . . . . ."""
+        tokens = read_token_lines(resting.splitlines())
+        xml = generate_xml(XmlGeneratorArguments(), [tokens], "")
+        hidden = xml.findall("part/measure/attributes/staff-details[@print-object='no']")
+        self.assertEqual(hidden, [])
+
+    def test_each_page_says_whether_its_lower_staff_is_shown(self) -> None:
+        # Page one ends with a lead sheet system, page two is a grand staff: after the
+        # pages are joined, the lower staff must be shown again on page two.
+        page_one = """clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+timeSignature/4 . . . . .
+note_1 E4 _ _ _ upper&note_1 C3 _ _ _ lower
+barline . . . . .
+newline . . . . .
+clef_G2 _ _ _ _ upper
+note_1 G4 _ _ _ upper
+barline . . . . ."""
+        page_two = """clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower
+note_1 E4 _ _ _ upper&note_1 C3 _ _ _ lower
+barline . . . . ."""
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for index, page in enumerate((page_one, page_two)):
+                tokens = read_token_lines(page.splitlines())
+                path = os.path.join(tmp, f"page{index}.musicxml")
+                ET.ElementTree(generate_xml(XmlGeneratorArguments(), [tokens], "")).write(path)
+                paths.append(path)
+            joined, _, _ = process_concat(paths)
+        shown = None
+        for measure in joined.findall("part/measure"):
+            for details in measure.findall("attributes/staff-details[@number='2']"):
+                shown = details.get("print-object")
+        self.assertEqual(shown, "yes")
 
     def test_two_voices_on_the_same_staff(self) -> None:
         two_voices = """clef_G2 _ _ _ _ upper&clef_F4 _ _ _ _ lower

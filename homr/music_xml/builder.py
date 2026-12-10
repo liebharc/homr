@@ -97,6 +97,9 @@ class PartBuilder:
         self.rest_measures = 0  # measures a multi-measure rest still covers
         self.measure = m.Measure(1)
         part.divisions = self.division // 4
+        # Per system of this page, whether its staff image has a lower staff
+        self.lower_staff_shown = self.systems_with_lower_staff()
+        self.system_no = 0
         if metronome is not None:
             self.measure.items.append(metronome)
         self.handlers: dict[str, Callable[[SymbolChord, int], None]] = {
@@ -113,7 +116,44 @@ class PartBuilder:
             "unsupported": lambda group, _: eprint("Symbol isn't supported yet ", group.symbols[0]),
         }
 
+    def systems_with_lower_staff(self) -> list[bool]:
+        shown = [False]
+        for group in self.groups:
+            if kind_of(group) == "newline":
+                shown.append(False)
+            elif any(is_lower_position(symbol.position) for symbol in group.symbols):
+                shown[-1] = True
+        return shown
+
+    def show_lower_staff(self) -> None:
+        """
+        A part has a lower staff on every system once one system of it has, e.g. a
+        lead sheet whose last systems add a piano part. Where the staff image has
+        no lower staff, it's hidden instead of printed with rests. The first measure
+        of a page always says which, so that joined pages don't carry the state of
+        the previous page over.
+        """
+        if not self.part.has_two_staves:
+            return
+        shown = self.lower_staff_shown[min(self.system_no, len(self.lower_staff_shown) - 1)]
+        if self.system_no > 0 and shown == self.lower_staff_shown[self.system_no - 1]:
+            return
+        self.measure.items.append(m.StaffDetails(2, shown, self.time))
+        if self.system_no == 0 and not shown:
+            # A lower staff which starts hidden still needs its clef from the start
+            clef = self.first_lower_clef()
+            if clef is not None:
+                self.on_clef(clef, 0)
+
+    def first_lower_clef(self) -> SymbolChord | None:
+        for group in self.groups:
+            lower = [s for s in group.symbols if s.rhythm.startswith("clef") and get_staff(s) == 2]
+            if lower:
+                return SymbolChord(lower, group.start)
+        return None
+
     def build(self) -> list[m.Measure]:
+        self.show_lower_staff()
         for index, group in enumerate(self.groups):
             self.time = self.divisions(group.start, minimum=0)
             self.handlers[kind_of(group)](group, index)
@@ -173,6 +213,8 @@ class PartBuilder:
         self.stop_octave_shifts(self.measure)
         if index != len(self.groups) - 1:
             self.measure.items.append(m.NewSystem(self.time))
+            self.system_no += 1
+            self.show_lower_staff()
 
     def on_clef(self, group: SymbolChord, _: int) -> None:
         for clef in group.symbols:
