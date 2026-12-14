@@ -67,6 +67,6 @@ Only contribute code and data that you have the right to contribute under these 
 
 ## Questions?
 
-If you have any questions or need further clarification on the contribution process, feel free to open an issue for discussion.
+If you have any questions or need further clarification on the contribution process, feel free to open an issue for discussion. Please use GitHub issues, not email.
 
 Thank you for contributing to `homr`!

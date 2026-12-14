@@ -109,6 +109,10 @@ The transformer model generates these predictions in sequence, processing the de
 
 The symbol sequence is converted into MusicXML format and saved to disk. The resulting file can be processed with tools like [musescore](https://musescore.com/) or [relieur](https://github.com/papoteur-mga/relieur) (for multi-image combinations).
 
+## Questions and problems
+
+Please open a [GitHub issue](https://github.com/liebharc/homr/issues) instead of sending an email.
+
 ## License
 
 - The code in `homr/` is licensed under [AGPL-3.0](LICENSE) with an [additional permission](LICENSE_EXCEPTION.md) that lets closed source apps use it.
