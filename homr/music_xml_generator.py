@@ -13,7 +13,13 @@ from homr.music_xml.tokens import TimeSignature
 from homr.music_xml.writer import write_part
 from homr.transformer.vocabulary import EncodedSymbol, is_lower_position
 
-__all__ = ["TimeSignature", "XmlGeneratorArguments", "generate_xml", "last_time_signatures"]
+__all__ = [
+    "TimeSignature",
+    "XmlGeneratorArguments",
+    "generate_xml",
+    "last_time_signatures",
+    "parts_with_lower_staff",
+]
 
 
 class XmlGeneratorArguments:
@@ -30,19 +36,25 @@ def generate_xml(
     staffs: list[list[EncodedSymbol]],
     title: str,
     inherited_times: list[TimeSignature | None] | None = None,
+    lower_staves: list[bool] | None = None,
 ) -> ET.Element:
     """
     inherited_times: the time signature in force at the end of the previous page, per
     part, for a page that continues a score. A part that doesn't start with a time
     signature continues in it, instead of one inferred from its measure lengths.
+
+    lower_staves: per part, whether a page of the score which this page is joined with
+    has a lower staff (see parts_with_lower_staff). The part has one on this page too,
+    hidden where the page has none.
     """
     root = ET.Element("score-partwise", version="4.0")
     root.append(build_work(title))
     root.append(build_identification())
     root.append(build_defaults(args))
+    in_score = lower_staves or []
     parts = [
-        m.Part(get_part_id(index), any(is_lower_position(s.position) for s in staff))
-        for index, staff in enumerate(staffs)
+        m.Part(get_part_id(index), has_lower_staff or (index < len(in_score) and in_score[index]))
+        for index, has_lower_staff in enumerate(parts_with_lower_staff([staffs]))
     ]
     root.append(build_part_list([part.has_two_staves for part in parts]))
     metronome = None
@@ -58,6 +70,15 @@ def generate_xml(
     shorten_measure_rests_in_pickup(parts)
     root.extend(write_part(part) for part in parts)
     return root
+
+
+def parts_with_lower_staff(pages: list[list[list[EncodedSymbol]]]) -> list[bool]:
+    """Per part, whether one of the pages has a lower staff in it."""
+    lower = [False] * max((len(page) for page in pages), default=0)
+    for page in pages:
+        for index, staff in enumerate(page):
+            lower[index] |= any(is_lower_position(s.position) for s in staff)
+    return lower
 
 
 def last_time_signatures(root: ET.Element) -> list[TimeSignature | None]:

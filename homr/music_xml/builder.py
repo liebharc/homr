@@ -128,16 +128,19 @@ class PartBuilder:
     def show_lower_staff(self) -> None:
         """
         A part has a lower staff on every system once one system of it has, e.g. a
-        lead sheet whose last systems add a piano part. Where the staff image has
-        no lower staff, it's hidden instead of printed with rests. The first measure
-        of a page always says which, so that joined pages don't carry the state of
-        the previous page over.
+        lead sheet whose last systems add a piano part, or one page of the score.
+        Where the staff image has no lower staff, it's hidden instead of printed with
+        rests. The first measure of a page always says which, so that joined pages
+        don't carry the state of the previous page over, and starts a system, as a
+        reader shows or hides a staff per system.
         """
         if not self.part.has_two_staves:
             return
         shown = self.lower_staff_shown[min(self.system_no, len(self.lower_staff_shown) - 1)]
         if self.system_no > 0 and shown == self.lower_staff_shown[self.system_no - 1]:
             return
+        if self.system_no == 0:
+            self.measure.items.append(m.NewSystem(self.time))
         self.measure.items.append(m.StaffDetails(2, shown, self.time))
         if self.system_no == 0 and not shown:
             # A lower staff which starts hidden still needs its clef from the start
