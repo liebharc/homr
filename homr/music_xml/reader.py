@@ -132,6 +132,9 @@ class _MeasureReader:
         for time in xml.findall("time"):
             beats, beat_type = _text(time.find("beats")), _text(time.find("beat-type"))
             self.measure.items.append(m.Time(beats, beat_type, self.time))
+        for details in xml.findall("staff-details"):
+            staff = int(details.get("number", "1"))
+            self.measure.items.append(m.StaffDetails(staff, _visible(details), self.time))
         for rest in xml.findall("measure-style/multiple-rest"):
             self.measure.items.append(m.MultipleRest(_int(rest), self.time))
 

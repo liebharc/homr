@@ -31,6 +31,7 @@ from homr.music_xml_generator import (
     XmlGeneratorArguments,
     generate_xml,
     last_time_signatures,
+    parts_with_lower_staff,
 )
 from homr.noise_filtering import filter_predictions
 from homr.note_detection import add_notes_to_staffs, combine_noteheads_with_stems
@@ -53,6 +54,7 @@ from homr.staff_position_save_load import load_staff_positions, save_staff_posit
 from homr.system_repair import repair_systems
 from homr.title_detection import detect_title, download_ocr_weights
 from homr.transformer.configs import Config, default_config
+from homr.transformer.vocabulary import EncodedSymbol
 from homr.type_definitions import NDArray
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
@@ -198,6 +200,12 @@ def process_image(
     xml_generator_args: XmlGeneratorArguments,
     inherited_times: list[TimeSignature | None] | None = None,
 ) -> str:
+    staffs, title = read_page(image_path, config)
+    return write_page(image_path, staffs, title, xml_generator_args, inherited_times)
+
+
+def read_page(image_path: str, config: ProcessingConfig) -> tuple[list[list[EncodedSymbol]], str]:
+    """The staffs and the title of a page"""
     eprint("Processing " + image_path)
     xml_file = replace_extension(image_path, ".musicxml")
     debug_cleanup: Debug | None = None
@@ -244,10 +252,6 @@ def process_image(
             title = title_future.result(60)
         eprint("Found title:", title)
 
-        eprint("Writing XML", result_staffs)
-        xml = generate_xml(xml_generator_args, result_staffs, title, inherited_times)
-        ET.ElementTree(xml).write(xml_file, encoding="unicode", xml_declaration=True)
-
         eprint("Finished parsing " + str(len(result_staffs)) + " staves")
         teaser_file = replace_extension(image_path, "_teaser.png")
         if config.write_staff_positions:
@@ -255,8 +259,6 @@ def process_image(
             save_staff_positions(multi_staffs, image.shape, staff_position_files)
         debug.write_teaser(teaser_file, multi_staffs)
         debug.clean_debug_files_from_previous_runs()
-
-        eprint("Result was written to", xml_file)
     except:
         if os.path.exists(xml_file):
             os.remove(xml_file)
@@ -264,6 +266,22 @@ def process_image(
     finally:
         if debug_cleanup is not None:
             debug_cleanup.clean_debug_files_from_previous_runs()
+    return result_staffs, title
+
+
+def write_page(
+    image_path: str,
+    staffs: list[list[EncodedSymbol]],
+    title: str,
+    xml_generator_args: XmlGeneratorArguments,
+    inherited_times: list[TimeSignature | None] | None = None,
+    lower_staves: list[bool] | None = None,
+) -> str:
+    xml_file = replace_extension(image_path, ".musicxml")
+    eprint("Writing XML", staffs)
+    xml = generate_xml(xml_generator_args, staffs, title, inherited_times, lower_staves)
+    ET.ElementTree(xml).write(xml_file, encoding="unicode", xml_declaration=True)
+    eprint("Result was written to", xml_file)
     return xml_file
 
 
@@ -455,16 +473,11 @@ def run_homr(
     Runs homr on all images in a list and merges them into musicxml using relieur
     """
     eprint("Merging", len(images), "files:", images)
-    xml_paths = []
-    # Each page continues in the time signature the previous page ends in
-    times: list[TimeSignature | None] | None = None
+    pages: list[tuple[str, list[list[EncodedSymbol]], str]] = []
     for image_file in images:
         eprint("=========================================")
         try:
-            xml_path = process_image(image_file, config, xml_generator_args, times)
-            xml_paths.append(xml_path)
-            # homr wrote this file itself
-            times = last_time_signatures(ET.parse(xml_path).getroot())  # noqa: S314
+            pages.append((image_file, *read_page(image_file, config)))
             eprint("Finished", image_file)
         except Exception as e:
             if isinstance(e, NoStaffDetectedError):
@@ -473,8 +486,18 @@ def run_homr(
             eprint(f"An error occurred while processing {image_file}: {e}")
             raise
 
-    if not xml_paths:
+    if not pages:
         raise NoStaffDetectedError("No staffs found on any page")
+    # A part has a lower staff on every page once one page has
+    lower_staves = parts_with_lower_staff([staffs for _, staffs, _ in pages])
+    xml_paths = []
+    # Each page continues in the time signature the previous page ends in
+    times: list[TimeSignature | None] | None = None
+    for image_file, staffs, title in pages:
+        xml_path = write_page(image_file, staffs, title, xml_generator_args, times, lower_staves)
+        xml_paths.append(xml_path)
+        # homr wrote this file itself
+        times = last_time_signatures(ET.parse(xml_path).getroot())  # noqa: S314
     output_path = replace_extension(images[0], ".musicxml")
     if len(xml_paths) == 1:
         if xml_paths[0] != output_path:

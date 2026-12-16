@@ -101,7 +101,16 @@ class MultipleRest:
     time: int = 0
 
 
-Attribute = Clef | Key | Time | MultipleRest
+@dataclass
+class StaffDetails:
+    """Whether a staff of the part is printed, from here on."""
+
+    staff: int
+    print_object: bool
+    time: int = 0
+
+
+Attribute = Clef | Key | Time | MultipleRest | StaffDetails
 
 
 @dataclass

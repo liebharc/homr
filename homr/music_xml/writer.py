@@ -195,12 +195,15 @@ def _attributes(
     if header is not None and header[1]:
         _sub(xml, "staves", 2)
         _sub(xml, "part-symbol", "brace")
-    for clef in (i for i in items if isinstance(i, m.Clef)):
+    for clef in sorted((i for i in items if isinstance(i, m.Clef)), key=lambda c: c.staff):
         clef_xml = _sub(xml, "clef", number=str(clef.staff))
         _sub(clef_xml, "sign", clef.sign)
         _sub(clef_xml, "line", clef.line)
         if clef.octave_change != 0:
             _sub(clef_xml, "clef-octave-change", clef.octave_change)
+    for details in (i for i in items if isinstance(i, m.StaffDetails)):
+        printed = "yes" if details.print_object else "no"
+        _sub(xml, "staff-details", number=str(details.staff), **{"print-object": printed})
     for rest in (i for i in items if isinstance(i, m.MultipleRest)):
         _sub(_sub(xml, "measure-style"), "multiple-rest", rest.measures)
 
