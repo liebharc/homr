@@ -31,7 +31,7 @@ _MAX_TRACKS = 2
 _TARGET_FILES = 10000  # ~50K images
 
 
-def _load_filtered_paths() -> list[Path]:
+def load_filtered_paths(offset: int = 0, limit: int = _TARGET_FILES) -> list[Path]:
     buckets: dict[tuple[int, int], list[Path]] = {}
     with open(pdmx_csv, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
@@ -65,27 +65,21 @@ def _load_filtered_paths() -> list[Path]:
 
     sentinel = object()
     result: list[Path] = []
+    skipped = 0
     for group in zip_longest(*[buckets[k] for k in sorted(buckets)], fillvalue=sentinel):
         for item in group:
             if item is not sentinel:
+                if skipped < offset:
+                    skipped += 1
+                    continue
                 result.append(item)  # type: ignore[arg-type]
-            if len(result) >= _TARGET_FILES:
-                return result
+                if len(result) >= limit:
+                    return result
     return result
 
 
-def convert_file_only_token_pdmx(path: Path) -> list[str]:
-    return convert_xml_and_svg_file(path, True, flat_pdmx)
-
-
-def convert_token_and_image_pdmx(path: Path) -> list[str]:
-    return convert_xml_and_svg_file(path, False, flat_pdmx)
-
-
-def convert_pdmx(only_recreate_token_files: bool = False) -> None:
+def ensure_pdmx_downloaded() -> None:
     os.makedirs(pdmx_root, exist_ok=True)
-    os.makedirs(flat_pdmx, exist_ok=True)
-    os.makedirs(rendered_scores, exist_ok=True)
     if not os.path.exists(pdmx_csv):
         eprint("Downloading PDMX.csv (~214 MB)")
         download_file(
@@ -103,8 +97,22 @@ def convert_pdmx(only_recreate_token_files: bool = False) -> None:
         eprint("Extracting mxl.tar.gz")
         untar_file(mxl_archive, pdmx_root)
 
+
+def convert_file_only_token_pdmx(path: Path) -> list[str]:
+    return convert_xml_and_svg_file(path, True, flat_pdmx)
+
+
+def convert_token_and_image_pdmx(path: Path) -> list[str]:
+    return convert_xml_and_svg_file(path, False, flat_pdmx)
+
+
+def convert_pdmx(only_recreate_token_files: bool = False) -> None:
+    ensure_pdmx_downloaded()
+    os.makedirs(flat_pdmx, exist_ok=True)
+    os.makedirs(rendered_scores, exist_ok=True)
+
     eprint("Reading CSV and applying filters")
-    mxl_paths = _load_filtered_paths()
+    mxl_paths = load_filtered_paths()
     eprint(f"{len(mxl_paths)} files pass pre-filters (c<={_MAX_COMPLEXITY}, tracks<={_MAX_TRACKS})")
 
     create_musicxml_and_svg_files_from_mxl(mxl_paths, rendered_scores)
