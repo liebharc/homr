@@ -199,28 +199,48 @@ def warp_page_onto_background(
 # ---------------------------------------------------------------------------
 
 
-def _apply_cast_shadows(img: NDArray, rng: np.random.Generator) -> NDArray:
-    """Applies 1-2 soft-edged cast shadows (hand, phone, stand) across the frame."""
-    h, w = img.shape[:2]
-    ys = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-    xs = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+def _build_lighting_field(h: int, w: int, rng: np.random.Generator) -> NDArray:
+    """
+    Computes the smooth combined illumination, cast shadows, vignetting, and white balance
+    multiplier at 1/4 resolution and upsamples once to (h, w, 3).
+    """
+    sh, sw = max(16, h // 4), max(16, w // 4)
+    xs = np.linspace(-1.0, 1.0, sw, dtype=np.float32)[None, :]
+    ys = np.linspace(-1.0, 1.0, sh, dtype=np.float32)[:, None]
 
-    n_shadows = int(rng.integers(1, 3))
-    for _ in range(n_shadows):
-        angle = float(rng.uniform(0.0, 2.0 * np.pi))
-        offset = float(rng.uniform(-0.15, 0.55))
-        proj = np.cos(angle) * (xs - 0.5) + np.sin(angle) * (ys - 0.5)
-        softness = float(rng.uniform(0.06, 0.22))
-        shadow = np.clip((proj - offset) / softness, 0.0, 1.0)
-        shadow = shadow * shadow * (3.0 - 2.0 * shadow)
+    # 1. Directional ambient illumination gradient
+    gx = float(rng.uniform(-0.14, 0.14))
+    gy = float(rng.uniform(-0.14, 0.14))
+    field = np.clip(1.0 + gx * xs + gy * ys, 0.72, 1.18)[:, :, None]
+    field = np.repeat(field, 3, axis=2)
 
-        strength = float(rng.uniform(0.20, 0.48))
-        # Shadows are slightly cooler (more blue relative to red) than direct lamp light
-        tint = np.array([0.96, 0.99, 1.03], dtype=np.float32)
-        factor = 1.0 - strength * shadow[:, :, None] * tint[None, None, :]
-        img = img * factor
+    # 2. Soft cast shadows (hand / phone / music stand)
+    if rng.random() < 0.75:
+        n_shadows = int(rng.integers(1, 3))
+        tint = np.array([0.96, 0.99, 1.03], dtype=np.float32)[None, None, :]
+        for _ in range(n_shadows):
+            angle = float(rng.uniform(0.0, 2.0 * np.pi))
+            offset = float(rng.uniform(-0.15, 0.55))
+            proj = 0.5 * (np.cos(angle) * xs + np.sin(angle) * ys)
+            softness = float(rng.uniform(0.06, 0.22))
+            shadow = np.clip((proj - offset) / softness, 0.0, 1.0)
+            shadow = shadow * shadow * (3.0 - 2.0 * shadow)
+            strength = float(rng.uniform(0.20, 0.48))
+            field *= 1.0 - strength * shadow[:, :, None] * tint
 
-    return img
+    # 3. Subtle radial lens vignetting
+    if rng.random() < 0.8:
+        r2 = xs * xs + ys * ys
+        vig_strength = float(rng.uniform(0.06, 0.18))
+        vignette = np.clip(1.0 - vig_strength * r2, 0.75, 1.0)
+        field *= vignette[:, :, None]
+
+    # 4. White balance / color temperature shift
+    wb_shift = float(rng.uniform(-0.07, 0.07))
+    wb = np.array([1.0 - wb_shift, 1.0, 1.0 + wb_shift], dtype=np.float32)
+    field *= wb[None, None, :]
+
+    return cv2.resize(field, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
 def apply_phone_camera_effects(
@@ -232,47 +252,33 @@ def apply_phone_camera_effects(
         rng = np.random.default_rng()
 
     h, w = photo_bgr.shape[:2]
-    img: NDArray = photo_bgr.astype(np.float32)
 
-    # 1. Directional ambient illumination gradient (lamp / window off to one side)
-    xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
-    ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
-    gx = float(rng.uniform(-0.14, 0.14))
-    gy = float(rng.uniform(-0.14, 0.14))
-    lighting = np.clip(1.0 + gx * xs + gy * ys, 0.72, 1.18)
-    img *= lighting[:, :, None]
-
-    # 2. Soft cast shadows (hand / phone / music stand)
-    if rng.random() < 0.75:
-        img = _apply_cast_shadows(img, rng)
-
-    # 3. Subtle radial lens vignetting
-    if rng.random() < 0.8:
-        r2 = xs * xs + ys * ys
-        vig_strength = float(rng.uniform(0.06, 0.18))
-        vignette = np.clip(1.0 - vig_strength * r2, 0.75, 1.0)
-        img *= vignette[:, :, None]
-
-    # 4. White balance / color temperature shift (warm tungsten or cool daylight)
-    wb_shift = float(rng.uniform(-0.07, 0.07))
-    wb = np.array([1.0 - wb_shift, 1.0, 1.0 + wb_shift], dtype=np.float32)
-    img *= wb[None, None, :]
+    # 1-4. Smooth lighting, cast shadows, vignetting, and white balance in one pass
+    field = _build_lighting_field(h, w, rng)
+    img: NDArray = np.clip(photo_bgr.astype(np.float32) * field, 0.0, 255.0).astype(np.uint8)
 
     # 5. Mild camera defocus blur (kept gentle so staff lines stay readable)
     if rng.random() < 0.65:
         sigma = float(rng.uniform(0.3, 0.8))
         img = cv2.GaussianBlur(img, (0, 0), sigmaX=sigma)
 
-    # 6. Exposure / gamma adjustment
+    # 6. Exposure / gamma adjustment via 256-entry LUT (much faster than np.power)
     gamma = float(rng.uniform(0.88, 1.15))
-    img = np.clip(img / 255.0, 0.0, 1.0)
-    img = np.power(img, gamma) * 255.0
+    lut = np.clip(np.power(np.arange(256, dtype=np.float32) / 255.0, gamma) * 255.0, 0, 255).astype(
+        np.uint8
+    )
+    img = cv2.LUT(img, lut)
 
-    # 7. Phone ISO sensor noise
+    # 7. Phone ISO sensor noise (fast OpenCV C++ randn)
     noise_sigma = float(rng.uniform(2.0, 6.5))
-    luma_noise = rng.normal(0.0, noise_sigma, size=(h, w, 1)).astype(np.float32)
-    chroma_noise = rng.normal(0.0, noise_sigma * 0.35, size=(h, w, 3)).astype(np.float32)
-    img = np.clip(img + luma_noise + chroma_noise, 0.0, 255.0).astype(np.uint8)
+    zero = np.array([0.0], dtype=np.float32)
+    luma_noise = np.empty((h, w), dtype=np.int16)
+    cv2.randn(luma_noise, zero, np.array([noise_sigma], dtype=np.float32))
+    chroma_small = np.empty((h // 2, w // 2, 3), dtype=np.int16)
+    cv2.randn(chroma_small, zero, np.array([noise_sigma * 0.35], dtype=np.float32))
+    chroma_noise = cv2.resize(chroma_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    noisy = img.astype(np.int16) + luma_noise[:, :, None] + chroma_noise
+    img = np.clip(noisy, 0, 255).astype(np.uint8)
 
     # 8. Smartphone JPEG compression
     if rng.random() < 0.9:
