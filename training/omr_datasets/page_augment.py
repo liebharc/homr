@@ -240,6 +240,7 @@ def _build_lighting_field(h: int, w: int, rng: np.random.Generator) -> NDArray:
     wb = np.array([1.0 - wb_shift, 1.0, 1.0 + wb_shift], dtype=np.float32)
     field *= wb[None, None, :]
 
+    field = np.clip(field, 0.50, 1.15)
     return cv2.resize(field, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
@@ -269,13 +270,13 @@ def apply_phone_camera_effects(
     )
     img = cv2.LUT(img, lut)
 
-    # 7. Phone ISO sensor noise (fast OpenCV C++ randn)
+    # 7. Phone ISO sensor noise
     noise_sigma = float(rng.uniform(2.0, 6.5))
-    zero = np.array([0.0], dtype=np.float32)
     luma_noise = np.empty((h, w), dtype=np.int16)
-    cv2.randn(luma_noise, zero, np.array([noise_sigma], dtype=np.float32))
-    chroma_small = np.empty((h // 2, w // 2, 3), dtype=np.int16)
-    cv2.randn(chroma_small, zero, np.array([noise_sigma * 0.35], dtype=np.float32))
+    cv2.randn(
+        luma_noise, np.array([0.0], dtype=np.float32), np.array([noise_sigma], dtype=np.float32)
+    )
+    chroma_small = rng.normal(0.0, noise_sigma * 0.35, size=(h // 4, w // 4, 3)).astype(np.int16)
     chroma_noise = cv2.resize(chroma_small, (w, h), interpolation=cv2.INTER_LINEAR)
     noisy = img.astype(np.int16) + luma_noise[:, :, None] + chroma_noise
     img = np.clip(noisy, 0, 255).astype(np.uint8)
