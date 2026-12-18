@@ -150,14 +150,30 @@ def warp_page_onto_background(
 
     gx, gy = np.meshgrid(np.arange(out_w, dtype=np.float32), np.arange(out_h, dtype=np.float32))
 
-    # Gentle smooth page curl / wave
-    if rng.random() < 0.6:
-        amp_y = float(rng.uniform(0.001, 0.006)) * h
-        freq_x = float(rng.uniform(0.5, 1.5))
-        phase_x = float(rng.uniform(0.0, 2.0 * np.pi))
-        gy = gy + np.float32(amp_y) * np.sin(
-            np.float32(2.0 * np.pi * freq_x / out_w) * gx + np.float32(phase_x)
-        )
+    # Page bend: book-spine curl, arch, or smooth S-wave (exact inverse map preserved)
+    if rng.random() < 0.85:
+        nx = gx / np.float32(out_w)
+        ny = gy / np.float32(out_h)
+        kind = int(rng.integers(0, 3))
+        if kind == 0:
+            # Book-spine curl: stronger bend rising/dipping toward left or right edge
+            edge = nx if rng.random() < 0.5 else (np.float32(1.0) - nx)
+            amp = np.float32(rng.choice([-1.0, 1.0]) * rng.uniform(0.012, 0.032) * h)
+            bend = amp * (edge**3)
+        elif kind == 1:
+            # Smooth quadratic arch across the full staff width
+            amp = np.float32(rng.choice([-1.0, 1.0]) * rng.uniform(0.010, 0.026) * h)
+            centered = (nx - np.float32(0.5)) * np.float32(2.0)
+            bend = amp * (centered**2 - np.float32(0.5))
+        else:
+            # Smooth sinusoidal wave (half to full S-curve across the page)
+            amp = np.float32(rng.uniform(0.008, 0.022) * h)
+            freq = np.float32(rng.uniform(0.5, 1.25))
+            phase = np.float32(rng.uniform(0.0, 2.0 * np.pi))
+            bend = amp * np.sin(np.float32(2.0 * np.pi) * freq * nx + phase)
+        # Slight top-to-bottom variation so upper and lower staves curve slightly differently
+        y_mod = np.float32(1.0) + np.float32(rng.uniform(-0.35, 0.35)) * (ny - np.float32(0.5))
+        gy = gy + bend * y_mod
 
     denom = h_inv[2, 0] * gx + h_inv[2, 1] * gy + h_inv[2, 2]
     map_x = ((h_inv[0, 0] * gx + h_inv[0, 1] * gy + h_inv[0, 2]) / denom).astype(np.float32)

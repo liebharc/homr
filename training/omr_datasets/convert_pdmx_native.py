@@ -8,6 +8,8 @@ Native-segmentation PDMX dataset pipeline:
 """
 
 import argparse
+import contextlib
+import io
 import multiprocessing
 import os
 import subprocess
@@ -54,7 +56,7 @@ from training.transformer.training_vocabulary import token_lines_to_str
 
 pdmx_native_root = Path(dataset_root) / "pdmx_native"
 rendered_scores_dir = pdmx_native_root / "rendered_scores"
-pages_dir = pdmx_native_root / "pages"
+augment_debug_dir = pdmx_native_root / "augment_debug"
 flat_dir = pdmx_native_root / "flat"
 index_path = pdmx_native_root / "index.txt"
 
@@ -160,17 +162,17 @@ def _extract_file_pages(musicxml_path: Path) -> tuple[list[PageTask], Counter[st
     return tasks, dropped
 
 
-def _prepare_page(job: tuple[PageTask, Path, bool]) -> PreparedPage | None:
+def _prepare_page(job: tuple[PageTask, Path, Path | None]) -> PreparedPage | None:
     """CPU worker stage 1: render SVG, phone-augment, and preprocess for SegNet."""
     from homr.main import preprocess_image  # noqa: PLC0415
 
-    (svg_path, page_stem, page_staffs), out_flat_dir, save_pages = job
+    (svg_path, page_stem, page_staffs), out_flat_dir, debug_dir = job
     try:
         flat_bgr = _render_svg_to_bgr(svg_path, out_flat_dir / f"{page_stem}.flat.png")
         augmented, map_x, map_y = augment_page(flat_bgr)
-        if save_pages:
+        if debug_dir is not None:
             cv2.imwrite(
-                str(out_flat_dir / f"{page_stem}.jpg"),
+                str(debug_dir / f"{page_stem}.jpg"),
                 augmented,
                 [int(cv2.IMWRITE_JPEG_QUALITY), 95],
             )
@@ -213,11 +215,12 @@ def _finish_page(
     dropped: Counter[str] = Counter()
 
     try:
-        preds, debug, to_input = postprocess_predictions(
-            preds, page_stem, False, crop_tl, cropped_shape
-        )
-        single = detect_single_staffs_from_predictions(preds, debug, to_input)
-        multi_staffs = repair_systems(debug, group_staffs(single.predictions, single.staffs))
+        with contextlib.redirect_stderr(io.StringIO()):
+            preds, debug, to_input = postprocess_predictions(
+                preds, page_stem, False, crop_tl, cropped_shape
+            )
+            single = detect_single_staffs_from_predictions(preds, debug, to_input)
+            multi_staffs = repair_systems(debug, group_staffs(single.predictions, single.staffs))
     except Exception:
         dropped["homr found no staves"] += 1
         return [], dropped
@@ -240,9 +243,10 @@ def _finish_page(
         for staff in row.staffs:
             n += 1
             try:
-                crop = staff_parsing.straighten_staff_image(
-                    Debug(image, page_stem, False), n, staff, image, regions
-                )
+                with contextlib.redirect_stderr(io.StringIO()):
+                    crop = staff_parsing.straighten_staff_image(
+                        Debug(image, page_stem, False), n, staff, image, regions
+                    )
             except Exception:
                 dropped["homr could not straighten it"] += 1
                 continue
@@ -276,13 +280,12 @@ def _finish_page(
     return lines, dropped
 
 
-def process_musicxml_files(  # noqa: PLR0913
+def process_musicxml_files(
     music_xml_files: list[Path],
-    out_pages_dir: Path,
     out_flat_dir: Path,
     use_gpu: bool,
     workers: int,
-    save_pages: bool = True,
+    debug_dir: Path | None = None,
 ) -> tuple[list[str], Counter[str], int]:
     """Runs 1 shared SegNet session in the main process with `workers` CPU worker processes."""
     from homr.main import get_predictions  # noqa: PLC0415
@@ -318,7 +321,7 @@ def process_musicxml_files(  # noqa: PLR0913
                 if task is None:
                     break
                 prep_queue.append(
-                    pool.apply_async(_prepare_page, ((task, out_flat_dir, save_pages),))
+                    pool.apply_async(_prepare_page, ((task, out_flat_dir, debug_dir),))
                 )
 
         def drain_finished(block: bool = False) -> None:
@@ -328,9 +331,9 @@ def process_musicxml_files(  # noqa: PLR0913
                 all_lines.extend(lines)
                 total_dropped.update(dropped)
                 pages_done += 1
-                if pages_done % 50 == 0 or pages_done == len(page_tasks):
+                if pages_done % 10 == 0 or pages_done == len(page_tasks):
                     eprint(
-                        f"Processed {pages_done}/{len(page_tasks)} pages ({len(all_lines)} staves)"
+                        f"Processed {pages_done}/{len(page_tasks)} pages ({len(all_lines)} staffs)"
                     )
 
         submit_prep()
@@ -342,9 +345,10 @@ def process_musicxml_files(  # noqa: PLR0913
                 submit_prep()
                 continue
             stem, resized, pre, crop_tl, cropped_shape, map_x, map_y, staffs = prepared
-            preds = get_predictions(
-                resized, pre, stem, enable_cache=False, segnet_use_gpu=segnet_gpu
-            )
+            with contextlib.redirect_stderr(io.StringIO()):
+                preds = get_predictions(
+                    resized, pre, stem, enable_cache=False, segnet_use_gpu=segnet_gpu
+                )
             finish_queue.append(
                 pool.apply_async(
                     _finish_page,
@@ -361,12 +365,15 @@ def convert_pdmx_native(
     target_files: int = DEFAULT_TARGET_FILES,
     use_gpu: bool = True,
     workers: int = DEFAULT_WORKERS,
-    save_pages: bool = True,
+    debug: bool = False,
 ) -> None:
     ensure_pdmx_downloaded()
     rendered_scores_dir.mkdir(parents=True, exist_ok=True)
-    pages_dir.mkdir(parents=True, exist_ok=True)
     flat_dir.mkdir(parents=True, exist_ok=True)
+    debug_dir: Path | None = None
+    if debug:
+        augment_debug_dir.mkdir(parents=True, exist_ok=True)
+        debug_dir = augment_debug_dir
 
     eprint(
         f"Selecting {target_files} PDMX files not used by convert_pdmx.py (offset={_TARGET_FILES})"
@@ -377,11 +384,10 @@ def convert_pdmx_native(
 
     all_lines, total_dropped, _ = process_musicxml_files(
         music_xml_files,
-        pages_dir,
         flat_dir,
         use_gpu=use_gpu,
         workers=workers,
-        save_pages=save_pages,
+        debug_dir=debug_dir,
     )
     index_path.write_text("".join(f"{line}\n" for line in sorted(all_lines)), encoding="utf-8")
     eprint(f"Wrote {len(all_lines)} staves to {index_path}")
@@ -394,13 +400,13 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=DEFAULT_TARGET_FILES)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--cpu", action="store_true")
-    parser.add_argument("--no-save-pages", action="store_true")
+    parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
     convert_pdmx_native(
         target_files=args.limit,
         use_gpu=not args.cpu,
         workers=args.workers,
-        save_pages=not args.no_save_pages,
+        debug=args.debug,
     )
 
 
