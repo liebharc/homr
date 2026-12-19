@@ -251,6 +251,17 @@ def find_raw_staffs_by_connecting_line_fragments(
                 )
             ]
             if covered:
+                # A draft further left which isn't covered likely has the clef. Merging would
+                # let the bar line anchors outvote it in remove_duplicate_staffs.
+                box = RawStaff(staff_id, staff_lines, [anchor])
+                for other in staffs:
+                    if other in covered:
+                        continue
+                    other_box = RawStaff(other.staff_id, other.lines, other.anchors)
+                    if other_box.min_x < box.min_x and box.is_overlapping(other_box):
+                        covered = []
+                        break
+            if covered:
                 merged = covered[0]
                 for other in [*covered[1:], draft]:
                     merged = merged.merge(other)

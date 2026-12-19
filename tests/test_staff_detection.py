@@ -17,6 +17,7 @@ from homr.staff_detection import (
     find_horizontal_lines,
     find_raw_staffs_by_connecting_line_fragments,
     merge_staffs_in_same_row,
+    remove_duplicate_staffs,
 )
 
 
@@ -192,3 +193,32 @@ class TestStaffDetection(unittest.TestCase):
                 [lower_anchor, shifted_anchor, misindexed, right_anchor], all_frags
             )
         self.assertEqual(4, len(result))
+
+    def test_find_raw_staffs_keeps_overlapping_draft_with_clef(self) -> None:
+        # The clef draft drifted off the lines, so the wider draft overlaps it without
+        # covering it. Merging the bar line drafts would outvote and drop the clef draft.
+        clef_frags = [self._make_box(80, 420, 105 + 10 * i) for i in range(5)]
+        clef_anchor = StaffAnchor(
+            [StaffLineSegment(i, [fragment]) for i, fragment in enumerate(clef_frags)],
+            RotatedBoundingBox(((100, 125), (20.0, 40.0), 0.0), np.array([])),
+        )
+        mid_anchor, mid_frags = self._make_anchor(400, 100)
+        right_anchor, right_frags = self._make_anchor(700, 100)
+        clef_anchor.zone = range(1)
+        right_anchor.zone = range(1)
+        mid_anchor.zone = range(200)
+
+        def fake_connect(
+            fragments: list[RotatedBoundingBox], _unit_size: float
+        ) -> list[StaffLineSegment]:
+            if not fragments:
+                return []
+            return [StaffLineSegment(i, [mid_frags[i], right_frags[i]]) for i in range(5)]
+
+        with patch("homr.staff_detection.connect_staff_lines", side_effect=fake_connect):
+            raw_staffs = find_raw_staffs_by_connecting_line_fragments(
+                [clef_anchor, right_anchor, mid_anchor], clef_frags + mid_frags + right_frags
+            )
+        self.assertEqual(3, len(raw_staffs))
+        anchors = [a for staff in remove_duplicate_staffs(raw_staffs) for a in staff.anchors]
+        self.assertIn(clef_anchor, anchors)
