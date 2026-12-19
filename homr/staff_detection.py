@@ -193,6 +193,19 @@ def get_staff_for_anchor(anchor: StaffAnchor, staffs: list[_StaffDraft]) -> _Sta
     return None
 
 
+def _anchor_fits_lines(anchor: StaffAnchor, line_sets: list[set[RotatedBoundingBox]]) -> bool:
+    """True when an anchor matches at least one same line index and no other index."""
+    matched = False
+    for i, anchor_line in enumerate(anchor.staff_lines):
+        required = set(anchor_line.staff_fragments)
+        for j, line_set in enumerate(line_sets):
+            if required.issubset(line_set):
+                if i != j:
+                    return False
+                matched = True
+    return matched
+
+
 def find_raw_staffs_by_connecting_line_fragments(
     anchors: list[StaffAnchor], staff_fragments: list[RotatedBoundingBox]
 ) -> list[RawStaff]:
@@ -220,11 +233,32 @@ def find_raw_staffs_by_connecting_line_fragments(
                 staff_lines.extend(matching_anchor)
             else:
                 staff_lines.append(anchor_line)
+        draft = _StaffDraft(staff_id, staff_lines, [anchor])
         if existing_staff:
             staffs.remove(existing_staff)
-            staffs.append(existing_staff.merge(_StaffDraft(staff_id, staff_lines, [anchor])))
+            staffs.append(existing_staff.merge(draft))
         else:
-            staffs.append(_StaffDraft(staff_id, staff_lines, [anchor]))
+            # Anchors arrive in contour order (often right-to-left), so a wider draft
+            # started further left can trace across earlier drafts that did not yet cover
+            # it. Merge those aligned drafts instead of leaving overlapping duplicates.
+            draft_line_sets = [set(line.staff_fragments) for line in staff_lines]
+            covered = [
+                existing
+                for existing in staffs
+                if any(
+                    _anchor_fits_lines(existing_anchor, draft_line_sets)
+                    for existing_anchor in existing.anchors
+                )
+            ]
+            if covered:
+                merged = covered[0]
+                for other in [*covered[1:], draft]:
+                    merged = merged.merge(other)
+                for existing in covered:
+                    staffs.remove(existing)
+                staffs.append(merged)
+            else:
+                staffs.append(draft)
         staff_id += 1
     return [RawStaff(staff.staff_id, staff.lines, staff.anchors) for staff in staffs]
 
