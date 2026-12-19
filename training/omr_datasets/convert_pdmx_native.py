@@ -19,12 +19,15 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import numpy as np
 
 from homr import staff_parsing
 from homr.circle_of_fifths import strip_naturals
 from homr.debug import Debug
 from homr.model import InputPredictions
 from homr.onnx_providers import coreml_available, cuda_available, rocm_available
+from homr.segmentation.inference_segnet import ExtractResult
+from homr.segmentation.inference_segnet import extract as extract_segnet
 from homr.simple_logging import eprint
 from homr.staff_regions import StaffRegions
 from homr.system_repair import repair_systems
@@ -50,7 +53,7 @@ from training.omr_datasets.musescore_svg import (
     get_position_from_multiple_svg_files,
 )
 from training.omr_datasets.music_xml_parser import music_xml_file_to_tokens
-from training.omr_datasets.page_augment import augment_page
+from training.omr_datasets.page_augment import InverseWarp, augment_page
 from training.omr_datasets.photo_staves import Point, Target, match_staff
 from training.transformer.training_vocabulary import token_lines_to_str
 
@@ -68,13 +71,36 @@ PageTask = tuple[str, str, list[dict[str, Any]]]
 PreparedPage = tuple[
     str,
     NDArray,
-    NDArray,
     tuple[int, int],
     tuple[int, ...],
-    NDArray,
-    NDArray,
+    InverseWarp,
     list[dict[str, Any]],
 ]
+
+
+def _pack_class_map(result: ExtractResult) -> NDArray:
+    """Packs mutually exclusive 0/1 SegNet masks into a single uint8 class map for IPC."""
+    class_map: NDArray = result.stems_rests.astype(np.uint8)
+    class_map[result.notehead > 0] = 2
+    class_map[result.clefs_keys > 0] = 3
+    class_map[result.staff > 0] = 4
+    class_map[result.symbols > 0] = 5
+    return class_map
+
+
+def _unpack_predictions(preprocessed: NDArray, class_map: NDArray) -> InputPredictions:
+    """Rebuilds InputPredictions in the worker from the compact uint8 class map."""
+    if preprocessed.shape[:2] != class_map.shape[:2]:
+        preprocessed = cv2.resize(preprocessed, (class_map.shape[1], class_map.shape[0]))
+    return InputPredictions(
+        original=preprocessed,
+        preprocessed=preprocessed,
+        stems_rest=(class_map == 1).astype(np.uint8),
+        notehead=(class_map == 2).astype(np.uint8),
+        clefs_keys=(class_map == 3).astype(np.uint8),
+        staff=(class_map == 4).astype(np.uint8),
+        symbols=(class_map == 5).astype(np.uint8),
+    )
 
 
 def _render_svg_to_bgr(svg_path: str, tmp_png: Path) -> NDArray:
@@ -169,22 +195,20 @@ def _prepare_page(job: tuple[PageTask, Path, Path | None]) -> PreparedPage | Non
     (svg_path, page_stem, page_staffs), out_flat_dir, debug_dir = job
     try:
         flat_bgr = _render_svg_to_bgr(svg_path, out_flat_dir / f"{page_stem}.flat.png")
-        augmented, map_x, map_y = augment_page(flat_bgr)
+        augmented, inv_warp = augment_page(flat_bgr)
         if debug_dir is not None:
             cv2.imwrite(
                 str(debug_dir / f"{page_stem}.jpg"),
                 augmented,
                 [int(cv2.IMWRITE_JPEG_QUALITY), 95],
             )
-        resized, preprocessed, crop_top_left, cropped_shape = preprocess_image(augmented)
+        _, preprocessed, crop_top_left, cropped_shape = preprocess_image(augmented)
         return (
             page_stem,
-            resized,
             preprocessed,
             crop_top_left,
             cropped_shape,
-            map_x,
-            map_y,
+            inv_warp,
             page_staffs,
         )
     except Exception as e:
@@ -195,11 +219,11 @@ def _prepare_page(job: tuple[PageTask, Path, Path | None]) -> PreparedPage | Non
 def _finish_page(
     job: tuple[
         str,
-        InputPredictions,
+        NDArray,
+        NDArray,
         tuple[int, int],
         tuple[int, ...],
-        NDArray,
-        NDArray,
+        InverseWarp,
         list[dict[str, Any]],
         Path,
     ],
@@ -211,10 +235,11 @@ def _finish_page(
         postprocess_predictions,
     )
 
-    page_stem, preds, crop_tl, cropped_shape, map_x, map_y, page_staffs, out_flat_dir = job
+    page_stem, pre, class_map, crop_tl, cropped_shape, inv_warp, page_staffs, out_flat_dir = job
     dropped: Counter[str] = Counter()
 
     try:
+        preds = _unpack_predictions(pre, class_map)
         with contextlib.redirect_stderr(io.StringIO()):
             preds, debug, to_input = postprocess_predictions(
                 preds, page_stem, False, crop_tl, cropped_shape
@@ -232,10 +257,7 @@ def _finish_page(
 
     def to_flat(pt: Point) -> Point | None:
         px, py = to_input(pt)
-        xi, yi = round(px), round(py)
-        if 0 <= yi < map_x.shape[0] and 0 <= xi < map_x.shape[1] and map_x[yi, xi] >= 0:
-            return float(map_x[yi, xi]), float(map_y[yi, xi])
-        return None
+        return inv_warp.map_point(round(px), round(py))
 
     lines: list[str] = []
     n = 0
@@ -288,8 +310,6 @@ def process_musicxml_files(
     debug_dir: Path | None = None,
 ) -> tuple[list[str], Counter[str], int]:
     """Runs 1 shared SegNet session in the main process with `workers` CPU worker processes."""
-    from homr.main import get_predictions  # noqa: PLC0415
-
     segnet_gpu = use_gpu and (cuda_available() or rocm_available() or coreml_available())
     eprint(
         f"Processing {len(music_xml_files)} files with 1 SegNet session "
@@ -344,17 +364,27 @@ def process_musicxml_files(
                 total_dropped["prepare error"] += 1
                 submit_prep()
                 continue
-            stem, resized, pre, crop_tl, cropped_shape, map_x, map_y, staffs = prepared
+            stem, pre, crop_tl, cropped_shape, inv_warp, staffs = prepared
             with contextlib.redirect_stderr(io.StringIO()):
-                preds = get_predictions(
-                    resized, pre, stem, enable_cache=False, segnet_use_gpu=segnet_gpu
+                result = extract_segnet(
+                    pre,
+                    stem,
+                    step_size=320,
+                    use_cache=False,
+                    use_gpu_inference=segnet_gpu,
                 )
-            finish_queue.append(
-                pool.apply_async(
-                    _finish_page,
-                    ((stem, preds, crop_tl, cropped_shape, map_x, map_y, staffs, out_flat_dir),),
-                )
+            class_map = _pack_class_map(result)
+            finish_job = (
+                stem,
+                pre,
+                class_map,
+                crop_tl,
+                cropped_shape,
+                inv_warp,
+                staffs,
+                out_flat_dir,
             )
+            finish_queue.append(pool.apply_async(_finish_page, (finish_job,)))
             submit_prep()
         drain_finished(block=True)
 

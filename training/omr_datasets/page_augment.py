@@ -5,10 +5,62 @@
 3. Phone lighting, cast shadows, optics, sensor noise, and JPEG compression
 """
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 
 from homr.type_definitions import NDArray
+
+
+@dataclass(frozen=True)
+class InverseWarp:
+    """Analytic inverse warp from augmented photo coordinates back to flat page coordinates."""
+
+    h_inv: NDArray
+    src_w: int
+    src_h: int
+    out_w: int
+    out_h: int
+    bend_kind: int = -1  # -1=none, 0=curl, 1=arch, 2=wave
+    bend_amp: float = 0.0
+    bend_flip: bool = False
+    bend_freq: float = 0.0
+    bend_phase: float = 0.0
+    bend_y_slope: float = 0.0
+
+    def map_grid(self, gx: NDArray, gy: NDArray) -> tuple[NDArray, NDArray]:
+        if self.bend_kind >= 0:
+            nx = gx / np.float32(self.out_w)
+            ny = gy / np.float32(self.out_h)
+            if self.bend_kind == 0:
+                edge = (np.float32(1.0) - nx) if self.bend_flip else nx
+                bend = np.float32(self.bend_amp) * (edge**3)
+            elif self.bend_kind == 1:
+                centered = (nx - np.float32(0.5)) * np.float32(2.0)
+                bend = np.float32(self.bend_amp) * (centered**2 - np.float32(0.5))
+            else:
+                bend = np.float32(self.bend_amp) * np.sin(
+                    np.float32(2.0 * np.pi * self.bend_freq) * nx + np.float32(self.bend_phase)
+                )
+            y_mod = np.float32(1.0) + np.float32(self.bend_y_slope) * (ny - np.float32(0.5))
+            gy = gy + bend * y_mod
+
+        h = self.h_inv
+        denom = h[2, 0] * gx + h[2, 1] * gy + h[2, 2]
+        map_x = ((h[0, 0] * gx + h[0, 1] * gy + h[0, 2]) / denom).astype(np.float32)
+        map_y = ((h[1, 0] * gx + h[1, 1] * gy + h[1, 2]) / denom).astype(np.float32)
+        return map_x, map_y
+
+    def map_point(self, x: float, y: float) -> tuple[float, float] | None:
+        if not (0.0 <= x < self.out_w and 0.0 <= y < self.out_h):
+            return None
+        mx, my = self.map_grid(np.array([x], dtype=np.float32), np.array([y], dtype=np.float32))
+        fx, fy = float(mx[0]), float(my[0])
+        if 0.0 <= fx < self.src_w and 0.0 <= fy < self.src_h:
+            return fx, fy
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Stage 1: Paper & ink appearance on the flat page
@@ -99,12 +151,12 @@ def _make_background(h: int, w: int, rng: np.random.Generator) -> NDArray:
 def warp_page_onto_background(
     paper_bgr: NDArray,
     rng: np.random.Generator | None = None,
-) -> tuple[NDArray, NDArray, NDArray]:
+) -> tuple[NDArray, InverseWarp]:
     """
     Places the page onto a textured background with a drop shadow and applies rotation,
     phone-angle perspective tilt, and gentle page curl in a single cv2.remap pass.
-    Returns (photo_bgr, map_x, map_y) where (map_x[y, x], map_y[y, x]) maps a point on
-    photo_bgr back to flat paper_bgr (-1.0 on the background).
+    Returns (photo_bgr, inv_warp) where inv_warp.map_point(x, y) maps a point on
+    photo_bgr back to flat paper_bgr (or None on the background).
     """
     if rng is None:
         rng = np.random.default_rng()
@@ -148,36 +200,41 @@ def warp_page_onto_background(
 
     h_inv = np.linalg.inv(persp_3x3 @ rot_3x3 @ trans).astype(np.float32)
 
-    gx, gy = np.meshgrid(np.arange(out_w, dtype=np.float32), np.arange(out_h, dtype=np.float32))
-
     # Page bend: book-spine curl, arch, or smooth S-wave (exact inverse map preserved)
+    bend_kind = -1
+    bend_amp = 0.0
+    bend_flip = False
+    bend_freq = 0.0
+    bend_phase = 0.0
+    bend_y_slope = 0.0
     if rng.random() < 0.85:
-        nx = gx / np.float32(out_w)
-        ny = gy / np.float32(out_h)
-        kind = int(rng.integers(0, 3))
-        if kind == 0:
-            # Book-spine curl: stronger bend rising/dipping toward left or right edge
-            edge = nx if rng.random() < 0.5 else (np.float32(1.0) - nx)
-            amp = np.float32(rng.choice([-1.0, 1.0]) * rng.uniform(0.012, 0.032) * h)
-            bend = amp * (edge**3)
-        elif kind == 1:
-            # Smooth quadratic arch across the full staff width
-            amp = np.float32(rng.choice([-1.0, 1.0]) * rng.uniform(0.010, 0.026) * h)
-            centered = (nx - np.float32(0.5)) * np.float32(2.0)
-            bend = amp * (centered**2 - np.float32(0.5))
+        bend_kind = int(rng.integers(0, 3))
+        if bend_kind == 0:
+            bend_flip = bool(rng.random() >= 0.5)
+            bend_amp = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.012, 0.032) * h)
+        elif bend_kind == 1:
+            bend_amp = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.010, 0.026) * h)
         else:
-            # Smooth sinusoidal wave (half to full S-curve across the page)
-            amp = np.float32(rng.uniform(0.008, 0.022) * h)
-            freq = np.float32(rng.uniform(0.5, 1.25))
-            phase = np.float32(rng.uniform(0.0, 2.0 * np.pi))
-            bend = amp * np.sin(np.float32(2.0 * np.pi) * freq * nx + phase)
-        # Slight top-to-bottom variation so upper and lower staves curve slightly differently
-        y_mod = np.float32(1.0) + np.float32(rng.uniform(-0.35, 0.35)) * (ny - np.float32(0.5))
-        gy = gy + bend * y_mod
+            bend_amp = float(rng.uniform(0.008, 0.022) * h)
+            bend_freq = float(rng.uniform(0.5, 1.25))
+            bend_phase = float(rng.uniform(0.0, 2.0 * np.pi))
+        bend_y_slope = float(rng.uniform(-0.35, 0.35))
 
-    denom = h_inv[2, 0] * gx + h_inv[2, 1] * gy + h_inv[2, 2]
-    map_x = ((h_inv[0, 0] * gx + h_inv[0, 1] * gy + h_inv[0, 2]) / denom).astype(np.float32)
-    map_y = ((h_inv[1, 0] * gx + h_inv[1, 1] * gy + h_inv[1, 2]) / denom).astype(np.float32)
+    inv_warp = InverseWarp(
+        h_inv=h_inv,
+        src_w=w,
+        src_h=h,
+        out_w=out_w,
+        out_h=out_h,
+        bend_kind=bend_kind,
+        bend_amp=bend_amp,
+        bend_flip=bend_flip,
+        bend_freq=bend_freq,
+        bend_phase=bend_phase,
+        bend_y_slope=bend_y_slope,
+    )
+    gx, gy = np.meshgrid(np.arange(out_w, dtype=np.float32), np.arange(out_h, dtype=np.float32))
+    map_x, map_y = inv_warp.map_grid(gx, gy)
 
     # Warp with BORDER_REPLICATE so page edges stay clean when composited over the background
     warped_page = cv2.remap(
@@ -205,9 +262,7 @@ def warp_page_onto_background(
         1.0 - soft_mask[:, :, None]
     )
 
-    map_x[~in_page] = -1.0
-    map_y[~in_page] = -1.0
-    return np.clip(composed, 0.0, 255.0).astype(np.uint8), map_x, map_y
+    return np.clip(composed, 0.0, 255.0).astype(np.uint8), inv_warp
 
 
 # ---------------------------------------------------------------------------
@@ -312,11 +367,11 @@ def apply_phone_camera_effects(
 def augment_page(
     flat_bgr: NDArray,
     rng: np.random.Generator | None = None,
-) -> tuple[NDArray, NDArray, NDArray]:
-    """3-stage phone-photo augmentation returning (photo_bgr, map_x, map_y)."""
+) -> tuple[NDArray, InverseWarp]:
+    """3-stage phone-photo augmentation returning (photo_bgr, inv_warp)."""
     if rng is None:
         rng = np.random.default_rng()
     paper = _apply_paper_and_ink(flat_bgr, rng)
-    composed, map_x, map_y = warp_page_onto_background(paper, rng)
+    composed, inv_warp = warp_page_onto_background(paper, rng)
     photo = apply_phone_camera_effects(composed, rng)
-    return photo, map_x, map_y
+    return photo, inv_warp
