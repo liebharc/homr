@@ -2,7 +2,7 @@ import os
 
 script_location = os.path.dirname(os.path.realpath(__file__))
 
-model_name = "segnet_308-3296ccd40960f90ca6ab9c035cca945675d30a0f"
+model_name = "segnet_308-3296ccd40960f90ca6ab9c035cca945675d30a0f_argmax"
 
 segnet_path_onnx = os.path.join(script_location, f"{model_name}.onnx")
 
