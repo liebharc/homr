@@ -11,6 +11,9 @@ from homr.debug import Debug
 from homr.model import MultiStaff, Staff
 from homr.simple_logging import eprint
 
+# A page needs this many systems of a single staff before a lone other system is split
+MIN_SINGLE_STAFF_SYSTEMS = 2
+
 
 def _flatten_staffs(staffs: list[MultiStaff]) -> list[Staff]:
     return [s for multi_staff in staffs for s in multi_staff.staffs]
@@ -383,9 +386,45 @@ def _ensure_same_number_of_staffs(staffs: list[MultiStaff]) -> list[MultiStaff]:
     return repaired if layout is None else _drop_single_staff_at_end(repaired, layout)
 
 
+def _split_into_single_staffs(row: MultiStaff) -> list[MultiStaff] | None:
+    """Every staff of the row as a system of its own, None if a grand staff can't be split."""
+    singles: list[Staff] = []
+    for staff in row.staffs:
+        parts = staff.split() if staff.is_grandstaff else (staff,)
+        if parts is None:
+            return None
+        singles.extend(parts)
+    return [MultiStaff([staff], []) for staff in singles]
+
+
+def _split_lone_systems(staffs: list[MultiStaff]) -> list[MultiStaff]:
+    """
+    On a page of single staffs, e.g. a melody, a system of several staffs or a grand staff
+    which is the only one of its layout is most likely a missed gap between two systems,
+    unless the staff relation model is sure about it. Splits such systems into single staffs.
+    """
+    counts = Counter(_layout(row) for row in staffs)
+    singles = counts[(False,)]
+    if singles < MIN_SINGLE_STAFF_SYSTEMS or any(
+        count > 1 for layout, count in counts.items() if layout != (False,)
+    ):
+        return staffs
+    result: list[MultiStaff] = []
+    for row in staffs:
+        split = None if row.certain or _layout(row) == (False,) else _split_into_single_staffs(row)
+        if split is None:
+            result.append(row)
+        else:
+            eprint(
+                "Splitting a lone system of", len(row.staffs), "staffs on a page of single staffs"
+            )
+            result.extend(split)
+    return result
+
+
 def repair_systems(debug: Debug, staffs: list[MultiStaff]) -> list[MultiStaff]:
     """Repairs the grouping of staffs into systems, see _ensure_same_number_of_staffs."""
-    staffs = _ensure_same_number_of_staffs(staffs)
+    staffs = _split_lone_systems(_ensure_same_number_of_staffs(staffs))
     eprint("Systems after the repair of the layout:", [len(staff.staffs) for staff in staffs])
     debug.write_bounding_boxes_alternating_colors("systems", staffs)
     return staffs
