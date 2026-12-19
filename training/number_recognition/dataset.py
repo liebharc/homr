@@ -13,7 +13,7 @@ Sources:
 Each sample is a context crop, larger than the model input, with the staff in fixed
 staff units: the anchor x in the middle, the top staff line at CONTEXT_TOP. The training
 cuts the input from it with random errors of x, the staff lines and the scale.
-Usage: poetry run python -m training.numbers.dataset
+Usage: poetry run python -m training.number_recognition.dataset
 """
 
 import hashlib

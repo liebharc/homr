@@ -2,10 +2,10 @@
 
 """
 Trains the number reader of homr.number_recognition on the crops of
-training/numbers/dataset.py and exports it to ONNX. Each step cuts the model input from
+training/number_recognition/dataset.py and exports it to ONNX. Each step cuts the model input from
 a context crop with random errors of the position, the staff lines and the scale, as the
 attention and the staff detection make them, and degrades it like a scan or a photo.
-Usage: poetry run python -m training.numbers.train
+Usage: poetry run python -m training.number_recognition.train
 """
 
 import argparse
@@ -37,7 +37,7 @@ from homr.number_recognition import (
     model_path,
 )
 from homr.type_definitions import NDArray
-from training.numbers.dataset import (
+from training.number_recognition.dataset import (
     CONTEXT_PX,
     CONTEXT_TOP,
     CONTEXT_WIDTH,
