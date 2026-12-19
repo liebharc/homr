@@ -209,14 +209,12 @@ def inference(
 
             if len(batch) == batch_size:
                 batch_out = _segnet_inference.run(np.stack(batch, axis=0))
-                for out in batch_out:
-                    data.append(np.argmax(out, axis=0))
+                data.extend(batch_out)
                 batch.clear()
 
     if batch:
         batch_out = _segnet_inference.run(np.stack(batch, axis=0))
-        for out in batch_out:
-            data.append(np.argmax(out, axis=0))
+        data.extend(batch_out)
 
     eprint(f"Segnet Inference time: {perf_counter() - t0}; batch_size {batch_size}")
 
