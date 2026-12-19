@@ -1,0 +1,74 @@
+import unittest
+
+import numpy as np
+
+from homr.model import Staff, StaffPoint
+from training.omr_datasets.convert_pdmx_native import (
+    RENDER_WIDTHS,
+    _match_curved_staff,
+    _render_width_for_page,
+    _staff_sample_points,
+)
+from training.omr_datasets.page_augment import augment_page
+
+
+class TestConvertPdmxNative(unittest.TestCase):
+    def test_render_width_for_page_is_deterministic_and_varied(self) -> None:
+        widths = {_render_width_for_page(f"page-{i}") for i in range(50)}
+        self.assertTrue(widths.issubset(set(RENDER_WIDTHS)))
+        self.assertEqual(len(widths), len(RENDER_WIDTHS))
+        self.assertEqual(_render_width_for_page("page-0"), _render_width_for_page("page-0"))
+
+    def test_staff_sample_points_follows_arched_curve(self) -> None:
+        # Single staff ~32px tall (8px spacing) arching upward by 60px in the middle
+        xs = [100.0, 500.0, 900.0]
+        top_ys = [200.0, 140.0, 200.0]
+        grid = [
+            StaffPoint(x, [y + i * 8.0 for i in range(5)], 0.0)
+            for x, y in zip(xs, top_ys, strict=True)
+        ]
+        staff = Staff(grid)
+
+        left, mid, right = _staff_sample_points(staff)
+        self.assertEqual(left, (100.0, 216.0))
+        self.assertEqual(mid, (500.0, 156.0))
+        self.assertEqual(right, (900.0, 216.0))
+
+        # Bounding-box mid_y is (140 + 232) / 2 = 186, outside [140, 172] at the peak
+        bbox_mid_y = (staff.min_y + staff.max_y) / 2.0
+        self.assertFalse(140.0 <= bbox_mid_y <= 172.0)
+
+    def test_match_curved_staff_checks_all_three_y_coords(self) -> None:
+        drawn = [((0, 0), [100.0, 200.0, 900.0, 232.0])]
+
+        self.assertEqual(
+            _match_curved_staff(((105.0, 216.0), (500.0, 216.0), (895.0, 216.0)), drawn),
+            (0, 0),
+        )
+        self.assertIsNone(
+            _match_curved_staff(((105.0, 180.0), (500.0, 216.0), (895.0, 216.0)), drawn)
+        )
+        self.assertIsNone(
+            _match_curved_staff(((105.0, 216.0), (500.0, 216.0), (895.0, 260.0)), drawn)
+        )
+
+    def test_augment_page_is_deterministic_and_preserves_inverse_warp(self) -> None:
+        flat = np.full((300, 220, 3), 255, dtype=np.uint8)
+        flat[100:102, 20:200] = 0
+        flat[150:152, 20:200] = 0
+
+        photo1, warp1 = augment_page(flat, rng=np.random.default_rng(123))
+        photo2, warp2 = augment_page(flat, rng=np.random.default_rng(123))
+
+        self.assertTrue(np.array_equal(photo1, photo2))
+        self.assertEqual((warp1.out_w, warp1.out_h), (warp2.out_w, warp2.out_h))
+
+        for seed in range(10):
+            photo, warp = augment_page(flat, rng=np.random.default_rng(seed))
+            self.assertEqual(photo.shape, (warp.out_h, warp.out_w, 3))
+            pt = warp.map_point(warp.out_w / 2.0, warp.out_h / 2.0)
+            self.assertIsNotNone(pt)
+            assert pt is not None  # noqa: S101
+            fx, fy = pt
+            self.assertTrue(0.0 <= fx < flat.shape[1])
+            self.assertTrue(0.0 <= fy < flat.shape[0])

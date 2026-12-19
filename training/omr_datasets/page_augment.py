@@ -72,6 +72,17 @@ def _apply_paper_and_ink(flat_bgr: NDArray, rng: np.random.Generator) -> NDArray
     h, w = flat_bgr.shape[:2]
     gray: NDArray = cv2.cvtColor(flat_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
 
+    # Print-weight variation: heavier/bled ink (erode bright) or thinner/faint print (dilate bright)
+    if rng.random() < 0.45:
+        kernel = np.ones((2, 2), dtype=np.uint8)
+        if rng.random() < 0.5:
+            morphed = cv2.erode(gray, kernel)
+            alpha = float(rng.uniform(0.25, 0.65))
+        else:
+            morphed = cv2.dilate(gray, kernel)
+            alpha = float(rng.uniform(0.20, 0.45))
+        gray = alpha * morphed + (1.0 - alpha) * gray
+
     # Slight print softening so vector edges look like printed ink
     if rng.random() < 0.7:
         sigma = float(rng.uniform(0.25, 0.55))
@@ -180,13 +191,15 @@ def warp_page_onto_background(
     rot_2x3 = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)
     rot_3x3 = np.vstack([rot_2x3, [0.0, 0.0, 1.0]])
 
-    # Forward perspective (keystone tilt as if photographing at a slight angle)
+    # Forward perspective (top/bottom keystone and/or left/right side-angle tilt)
     src = np.array(
         [[pad_l, pad_t], [pad_l + w, pad_t], [pad_l + w, pad_t + h], [pad_l, pad_t + h]],
         dtype=np.float32,
     )
     dst = src.copy()
+    has_perspective = False
     if rng.random() < 0.85:
+        has_perspective = True
         keystone = float(rng.uniform(0.01, 0.04)) * w
         if rng.random() < 0.7:
             dst[0, 0] += keystone
@@ -194,6 +207,16 @@ def warp_page_onto_background(
         else:
             dst[3, 0] += keystone
             dst[2, 0] -= keystone
+    if rng.random() < 0.45:
+        has_perspective = True
+        side_tilt = float(rng.uniform(0.01, 0.035)) * h
+        if rng.random() < 0.5:
+            dst[0, 1] += side_tilt
+            dst[3, 1] -= side_tilt
+        else:
+            dst[1, 1] += side_tilt
+            dst[2, 1] -= side_tilt
+    if has_perspective:
         jitter = float(rng.uniform(0.005, 0.018)) * min(w, h)
         dst += rng.uniform(-jitter, jitter, size=dst.shape).astype(np.float32)
     persp_3x3 = cv2.getPerspectiveTransform(src, dst)
@@ -299,6 +322,31 @@ def _build_lighting_field(h: int, w: int, rng: np.random.Generator) -> NDArray:
             strength = float(rng.uniform(0.20, 0.48))
             field *= 1.0 - strength * shadow[:, :, None] * tint
 
+    # 2b. Book-spine gutter shadow (narrow dark crease along left or right edge)
+    if rng.random() < 0.35:
+        on_left = rng.random() < 0.5
+        tilt = float(rng.uniform(-0.04, 0.04)) * ys
+        dist = (
+            ((xs + np.float32(1.0)) * np.float32(0.5))
+            if on_left
+            else ((np.float32(1.0) - xs) * np.float32(0.5))
+        )
+        dist = np.clip(dist + tilt, 0.0, 1.0)
+        gutter_width = np.float32(rng.uniform(0.04, 0.11))
+        gutter_strength = np.float32(rng.uniform(0.25, 0.55))
+        gutter = np.exp(-dist / gutter_width)
+        field *= np.float32(1.0) - gutter_strength * gutter[:, :, None]
+
+    # 2c. Glossy paper glare / specular lamp highlight
+    if rng.random() < 0.30:
+        cx = np.float32(rng.uniform(-0.75, 0.75))
+        cy = np.float32(rng.uniform(-0.75, 0.75))
+        rx = np.float32(rng.uniform(0.20, 0.50))
+        ry = np.float32(rng.uniform(0.20, 0.50))
+        spot = np.exp(np.float32(-0.5) * (((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2))
+        glare_strength = np.float32(rng.uniform(0.12, 0.30))
+        field += glare_strength * spot[:, :, None]
+
     # 3. Subtle radial lens vignetting
     if rng.random() < 0.8:
         r2 = xs * xs + ys * ys
@@ -311,7 +359,7 @@ def _build_lighting_field(h: int, w: int, rng: np.random.Generator) -> NDArray:
     wb = np.array([1.0 - wb_shift, 1.0, 1.0 + wb_shift], dtype=np.float32)
     field *= wb[None, None, :]
 
-    field = np.clip(field, 0.50, 1.15)
+    field = np.clip(field, 0.45, 1.35)
     return cv2.resize(field, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
@@ -343,10 +391,7 @@ def apply_phone_camera_effects(
 
     # 7. Phone ISO sensor noise
     noise_sigma = float(rng.uniform(2.0, 6.5))
-    luma_noise = np.empty((h, w), dtype=np.int16)
-    cv2.randn(
-        luma_noise, np.array([0.0], dtype=np.float32), np.array([noise_sigma], dtype=np.float32)
-    )
+    luma_noise = rng.normal(0.0, noise_sigma, size=(h, w)).astype(np.int16)
     chroma_small = rng.normal(0.0, noise_sigma * 0.35, size=(h // 4, w // 4, 3)).astype(np.int16)
     chroma_noise = cv2.resize(chroma_small, (w, h), interpolation=cv2.INTER_LINEAR)
     noisy = img.astype(np.int16) + luma_noise[:, :, None] + chroma_noise

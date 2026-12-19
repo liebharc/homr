@@ -9,6 +9,7 @@ Native-segmentation PDMX dataset pipeline:
 
 import argparse
 import contextlib
+import hashlib
 import io
 import multiprocessing
 import os
@@ -24,7 +25,7 @@ import numpy as np
 from homr import staff_parsing
 from homr.circle_of_fifths import strip_naturals
 from homr.debug import Debug
-from homr.model import InputPredictions
+from homr.model import InputPredictions, Staff
 from homr.onnx_providers import coreml_available, cuda_available, rocm_available
 from homr.segmentation.inference_segnet import ExtractResult
 from homr.segmentation.inference_segnet import extract as extract_segnet
@@ -54,7 +55,7 @@ from training.omr_datasets.musescore_svg import (
 )
 from training.omr_datasets.music_xml_parser import music_xml_file_to_tokens
 from training.omr_datasets.page_augment import InverseWarp, augment_page
-from training.omr_datasets.photo_staves import Point, Target, match_staff
+from training.omr_datasets.photo_staves import END_SLACK, Point, Target
 from training.transformer.training_vocabulary import token_lines_to_str
 
 pdmx_native_root = Path(dataset_root) / "pdmx_native"
@@ -63,11 +64,13 @@ augment_debug_dir = pdmx_native_root / "augment_debug"
 flat_dir = pdmx_native_root / "flat"
 index_path = pdmx_native_root / "index.txt"
 
-RENDER_WIDTH = 1400
+# Weighted toward >=1920px so homr's resize_image (1920px) downscales like real photos/scans,
+# while keeping a share of 1400px pages for softer low-resolution photos.
+RENDER_WIDTHS = (1400, 1920, 2000, 2200, 2400)
 DEFAULT_TARGET_FILES = 10000
-DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
+DEFAULT_WORKERS = 6
 
-PageTask = tuple[str, str, list[dict[str, Any]]]
+PageTask = tuple[str, str, int, list[dict[str, Any]]]
 PreparedPage = tuple[
     str,
     NDArray,
@@ -103,9 +106,15 @@ def _unpack_predictions(preprocessed: NDArray, class_map: NDArray) -> InputPredi
     )
 
 
-def _render_svg_to_bgr(svg_path: str, tmp_png: Path) -> NDArray:
+def _render_width_for_page(page_stem: str) -> int:
+    """Deterministically picks a render width for a page from RENDER_WIDTHS."""
+    idx = int(hashlib.sha256(page_stem.encode("utf-8")).hexdigest()[:8], 16) % len(RENDER_WIDTHS)
+    return RENDER_WIDTHS[idx]
+
+
+def _render_svg_to_bgr(svg_path: str, tmp_png: Path, render_width: int) -> NDArray:
     subprocess.run(  # noqa: S603
-        ["rsvg-convert", "-w", str(RENDER_WIDTH), "-o", str(tmp_png), svg_path],  # noqa: S607
+        ["rsvg-convert", "-w", str(render_width), "-o", str(tmp_png), svg_path],  # noqa: S607
         check=True,
     )
     image: NDArray | None = cv2.imread(str(tmp_png), cv2.IMREAD_COLOR)
@@ -117,11 +126,12 @@ def _render_svg_to_bgr(svg_path: str, tmp_png: Path) -> NDArray:
 
 def _extract_page_staffs(
     svg_file: SvgMusicFile,
+    render_width: int,
     number_of_voices: int,
     splitter: list[MeasureCutter],
     voice_is_grandstaff: list[bool],
 ) -> list[dict[str, Any]]:
-    scale = RENDER_WIDTH / svg_file.width
+    scale = render_width / svg_file.width
     staffs: list[SvgStaff] = sorted(svg_file.staffs, key=lambda s: s.y)
     current_voice = 0
     page_staffs: list[dict[str, Any]] = []
@@ -176,11 +186,13 @@ def _extract_file_pages(musicxml_path: Path) -> tuple[list[PageTask], Counter[st
                     cutter.extract_measures(page.number_of_measures)
                 dropped["measure count mismatch"] += 1
                 continue
+            page_stem = Path(svg_file.filename).stem
+            render_width = _render_width_for_page(page_stem)
             page_staffs = _extract_page_staffs(
-                svg_file, number_of_voices, splitter, voice_is_grandstaff
+                svg_file, render_width, number_of_voices, splitter, voice_is_grandstaff
             )
             if page_staffs:
-                tasks.append((svg_file.filename, Path(svg_file.filename).stem, page_staffs))
+                tasks.append((svg_file.filename, page_stem, render_width, page_staffs))
     except Exception as e:
         eprint(f"Error while parsing {musicxml_path}: {e}")
         dropped["parse error"] += 1
@@ -192,9 +204,11 @@ def _prepare_page(job: tuple[PageTask, Path, Path | None]) -> PreparedPage | Non
     """CPU worker stage 1: render SVG, phone-augment, and preprocess for SegNet."""
     from homr.main import preprocess_image  # noqa: PLC0415
 
-    (svg_path, page_stem, page_staffs), out_flat_dir, debug_dir = job
+    (svg_path, page_stem, render_width, page_staffs), out_flat_dir, debug_dir = job
     try:
-        flat_bgr = _render_svg_to_bgr(svg_path, out_flat_dir / f"{page_stem}.flat.png")
+        flat_bgr = _render_svg_to_bgr(
+            svg_path, out_flat_dir / f"{page_stem}.flat.png", render_width
+        )
         augmented, inv_warp = augment_page(flat_bgr)
         if debug_dir is not None:
             cv2.imwrite(
@@ -214,6 +228,45 @@ def _prepare_page(job: tuple[PageTask, Path, Path | None]) -> PreparedPage | Non
     except Exception as e:
         eprint(f"Error while preparing {page_stem}: {e}")
         return None
+
+
+def _staff_sample_points(staff: Staff) -> tuple[Point, Point, Point]:
+    """Left, middle, and right center points along the detected staff curve."""
+    if staff.grid:
+        left_pt = staff.grid[0]
+        mid_pt = staff.grid[len(staff.grid) // 2]
+        right_pt = staff.grid[-1]
+        return (
+            (float(left_pt.x), float((left_pt.y[0] + left_pt.y[-1]) / 2.0)),
+            (float(mid_pt.x), float((mid_pt.y[0] + mid_pt.y[-1]) / 2.0)),
+            (float(right_pt.x), float((right_pt.y[0] + right_pt.y[-1]) / 2.0)),
+        )
+    mid_x = (staff.min_x + staff.max_x) / 2.0
+    mid_y = (staff.min_y + staff.max_y) / 2.0
+    return (
+        (float(staff.min_x), float(mid_y)),
+        (float(mid_x), float(mid_y)),
+        (float(staff.max_x), float(mid_y)),
+    )
+
+
+def _match_curved_staff(
+    ends: tuple[Point, Point, Point], drawn: list[Target], slack: float = END_SLACK
+) -> tuple[int, int] | None:
+    """Matches a detected staff whose left, mid, and right centers all land inside a drawn staff."""
+    (left_x, left_y), (_, mid_y), (right_x, right_y) = ends
+    match = None
+    for key, (box_left, top, box_right, bottom) in drawn:
+        allowed = slack * (box_right - box_left)
+        if (
+            top <= left_y <= bottom
+            and top <= mid_y <= bottom
+            and top <= right_y <= bottom
+            and abs(left_x - box_left) <= allowed
+            and abs(right_x - box_right) <= allowed
+        ):
+            match = key
+    return match
 
 
 def _finish_page(
@@ -260,6 +313,7 @@ def _finish_page(
         return inv_warp.map_point(round(px), round(py))
 
     lines: list[str] = []
+    matched_keys: set[tuple[int, int]] = set()
     n = 0
     for row in multi_staffs:
         for staff in row.staffs:
@@ -273,17 +327,13 @@ def _finish_page(
                 dropped["homr could not straighten it"] += 1
                 continue
 
-            mid_x, mid_y = (staff.min_x + staff.max_x) / 2.0, (staff.min_y + staff.max_y) / 2.0
-            ends = (
-                to_flat((staff.min_x, mid_y)),
-                to_flat((mid_x, mid_y)),
-                to_flat((staff.max_x, mid_y)),
-            )
+            left_pt, mid_pt, right_pt = _staff_sample_points(staff)
+            ends = (to_flat(left_pt), to_flat(mid_pt), to_flat(right_pt))
             if None in ends:
                 dropped["an end off the page"] += 1
                 continue
 
-            match = match_staff(ends, drawn)  # type: ignore[arg-type]
+            match = _match_curved_staff(ends, drawn)  # type: ignore[arg-type]
             if match is None:
                 dropped["ends not on a drawn staff"] += 1
                 continue
@@ -292,6 +342,11 @@ def _finish_page(
             if bool(staff.is_grandstaff) != bool(gt["is_grandstaff"]):
                 dropped["grandstaff mismatch"] += 1
                 continue
+
+            if match in matched_keys:
+                dropped["duplicate staff match"] += 1
+                continue
+            matched_keys.add(match)
 
             name = f"{page_stem}-{n}"
             out_png, out_tokens = out_flat_dir / f"{name}.png", out_flat_dir / f"{name}.tokens"
