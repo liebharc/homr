@@ -140,30 +140,19 @@ def _straighten_staff_crop(
         (int(region[3] - region[1]), int(region[2] - region[0]))
     )
     scaling_factor = image_dimensions[1] / (region[3] - region[1])
-    pad_x = int(math.ceil(10.0 / scaling_factor)) + 2
-    pad_y = int(math.ceil(50.0 / scaling_factor)) + 2
-    page_crop, page_top_left = crop_image_and_return_new_top(
+    page_shape = staff_image.shape
+    staff_image = cv2.resize(
         staff_image,
-        region[0] - pad_x,
-        region[1] - pad_y,
-        region[2] + pad_x,
-        region[3] + pad_y,
+        (int(staff_image.shape[1] * scaling_factor), int(staff_image.shape[0] * scaling_factor)),
     )
-    scaled_w = max(1, int(round(page_crop.shape[1] * scaling_factor)))
-    scaled_h = max(1, int(round(page_crop.shape[0] * scaling_factor)))
-    scaled_crop = cv2.resize(page_crop, (scaled_w, scaled_h))
-    undo_scaling = chain(undo_resize(page_crop.shape, scaled_crop.shape), undo_crop(*page_top_left))
-    region_in_crop = np.round(
-        (region - np.array([*page_top_left, *page_top_left])) * scaling_factor
-    )
+    undo_scaling = undo_resize(page_shape, staff_image.shape)
+    region = np.round(region * scaling_factor)
     eprint("Dewarping staff", index)
-    region_step1 = region_in_crop + np.array([-10, -50, 10, 50])
-    staff_image, top_left = crop_image_and_return_new_top(scaled_crop, *region_step1)
+    region_step1 = np.array(region) + np.array([-10, -50, 10, 50])
+    staff_image, top_left = crop_image_and_return_new_top(staff_image, *region_step1)
     undo_crop1 = undo_crop(*top_left)
-    region_step2 = region_in_crop - np.array([*top_left, *top_left])
-    scaled_staff = _dewarp_staff(
-        staff, None, page_top_left + top_left / scaling_factor, scaling_factor
-    )
+    region_step2 = np.array(region) - np.array([*top_left, *top_left])
+    scaled_staff = _dewarp_staff(staff, None, top_left / scaling_factor, scaling_factor)
     dewarp = dewarp_staff_image(staff_image, scaled_staff, index, debug)
     staff_image = dewarp.dewarp(staff_image)
     staff_image, top_left2 = crop_image_and_return_new_top(staff_image, *region_step2)
