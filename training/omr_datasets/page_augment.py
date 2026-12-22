@@ -238,7 +238,7 @@ def warp_page_onto_background(
         elif bend_kind == 1:
             bend_amp = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.010, 0.026) * h)
         else:
-            bend_amp = float(rng.uniform(0.008, 0.022) * h)
+            bend_amp = float(rng.uniform(0.004, 0.012) * h)
             bend_freq = float(rng.uniform(0.5, 1.25))
             bend_phase = float(rng.uniform(0.0, 2.0 * np.pi))
         bend_y_slope = float(rng.uniform(-0.35, 0.35))
