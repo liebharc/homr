@@ -54,6 +54,7 @@ from training.omr_datasets.musescore_svg import (
 )
 from training.omr_datasets.music_xml_parser import music_xml_file_to_tokens
 from training.omr_datasets.page_augment import InverseWarp, augment_page
+from training.omr_datasets.pdmx_prefilter import load_complex_pdmx_paths
 from training.omr_datasets.photo_staves import END_SLACK, Point, Target
 from training.transformer.training_vocabulary import token_lines_to_str
 
@@ -479,14 +480,21 @@ def convert_pdmx_native(
     skip_pieces = set(SKIP_PIECES)
 
     eprint(
-        f"Selecting {target_files} PDMX files not used by convert_pdmx.py (offset={_TARGET_FILES})"
+        f"Selecting {target_files} complex PDMX files excluding the first {_TARGET_FILES} "
+        "used by convert_pdmx.py"
     )
+    used_by_pdmx = load_filtered_paths(limit=_TARGET_FILES)
     mxl_paths = _filter_skipped_pieces(
-        load_filtered_paths(offset=_TARGET_FILES, limit=target_files),
+        load_complex_pdmx_paths(limit=target_files, exclude=used_by_pdmx),
         skip_pieces,
     )
+    selected_stems = {path.stem for path in mxl_paths}
     create_musicxml_and_svg_files_from_mxl(mxl_paths, str(rendered_scores_dir))
-    all_music_xml_files = sorted(rendered_scores_dir.rglob("*.musicxml"))
+    all_music_xml_files = [
+        path
+        for path in sorted(rendered_scores_dir.rglob("*.musicxml"))
+        if path.stem in selected_stems
+    ]
     music_xml_files = _filter_skipped_pieces(all_music_xml_files, skip_pieces)
     skipped_count = len(all_music_xml_files) - len(music_xml_files)
     if skipped_count:
