@@ -56,7 +56,10 @@ from training.omr_datasets.music_xml_parser import music_xml_file_to_tokens
 from training.omr_datasets.page_augment import InverseWarp, augment_page
 from training.omr_datasets.pdmx_prefilter import load_complex_pdmx_paths
 from training.omr_datasets.photo_staves import END_SLACK, Point, Target
-from training.transformer.training_vocabulary import token_lines_to_str
+from training.transformer.training_vocabulary import (
+    max_ledger_lines,
+    token_lines_to_str,
+)
 
 pdmx_native_root = Path(dataset_root) / "pdmx_native"
 rendered_scores_dir = pdmx_native_root / "rendered_scores"
@@ -69,7 +72,7 @@ index_path = pdmx_native_root / "index.txt"
 RENDER_WIDTHS = (1400, 1920, 2000, 2200, 2400)
 DEFAULT_TARGET_FILES = 10000
 DEFAULT_WORKERS = 6
-
+_MAX_ALLOWED_LEDGER_LINES = 4
 # PDMX piece IDs (file stems like "Qm...") to skip during rendering and processing.
 SKIP_PIECES: list[str] = [
     "QmasTgsjmydH77WCvozPPQVyTj3jXTCMRNEba1LoYpNEFV",
@@ -141,6 +144,7 @@ def _extract_page_staffs(
     number_of_voices: int,
     splitter: list[MeasureCutter],
     voice_is_grandstaff: list[bool],
+    dropped: Counter[str] | None = None,
 ) -> list[dict[str, Any]]:
     scale = render_width / svg_file.width
     staffs: list[SvgStaff] = sorted(svg_file.staffs, key=lambda s: s.y)
@@ -152,6 +156,10 @@ def _extract_page_staffs(
         grand = voice_is_grandstaff[current_voice]
         current_voice = (current_voice + 1) % number_of_voices
         if not contains_only_supported_clefs(symbols):
+            continue
+        if max_ledger_lines(symbols) > _MAX_ALLOWED_LEDGER_LINES:
+            if dropped is not None:
+                dropped["too many ledger lines"] += 1
             continue
         page_staffs.append(
             {
@@ -200,7 +208,7 @@ def _extract_file_pages(musicxml_path: Path) -> tuple[list[PageTask], Counter[st
             page_stem = Path(svg_file.filename).stem
             render_width = _render_width_for_page(page_stem)
             page_staffs = _extract_page_staffs(
-                svg_file, render_width, number_of_voices, splitter, voice_is_grandstaff
+                svg_file, render_width, number_of_voices, splitter, voice_is_grandstaff, dropped
             )
             if page_staffs:
                 tasks.append((svg_file.filename, page_stem, render_width, page_staffs))
