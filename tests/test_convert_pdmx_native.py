@@ -1,10 +1,12 @@
 import unittest
+from pathlib import Path
 
 import numpy as np
 
 from homr.model import Staff, StaffPoint
 from training.omr_datasets.convert_pdmx_native import (
     RENDER_WIDTHS,
+    _filter_skipped_pieces,
     _match_curved_staff,
     _render_width_for_page,
     _staff_sample_points,
@@ -72,3 +74,18 @@ class TestConvertPdmxNative(unittest.TestCase):
             fx, fy = pt
             self.assertTrue(0.0 <= fx < flat.shape[1])
             self.assertTrue(0.0 <= fy < flat.shape[0])
+
+    def test_filter_skipped_pieces(self) -> None:
+        paths = [
+            Path("rendered_scores/QmKeep1.musicxml"),
+            Path("rendered_scores/QmSkip1.musicxml"),
+            Path("rendered_scores/QmKeep2.mxl"),
+        ]
+        self.assertEqual(
+            _filter_skipped_pieces(paths, {"QmSkip1"}),
+            [
+                Path("rendered_scores/QmKeep1.musicxml"),
+                Path("rendered_scores/QmKeep2.mxl"),
+            ],
+        )
+        self.assertEqual(_filter_skipped_pieces(paths, set()), paths)

@@ -12,7 +12,6 @@ import contextlib
 import hashlib
 import io
 import multiprocessing
-import os
 import subprocess
 from collections import Counter, deque
 from multiprocessing.pool import ApplyResult
@@ -69,6 +68,17 @@ index_path = pdmx_native_root / "index.txt"
 RENDER_WIDTHS = (1400, 1920, 2000, 2200, 2400)
 DEFAULT_TARGET_FILES = 10000
 DEFAULT_WORKERS = 6
+
+# PDMX piece IDs (file stems like "Qm...") to skip during rendering and processing.
+SKIP_PIECES: list[str] = [
+    "QmasTgsjmydH77WCvozPPQVyTj3jXTCMRNEba1LoYpNEFV",
+    "QmZWid89Eio6kTXKfLVbteZNSfdP81eaUEYFJ1cU6CDUMV",
+    "QmVGTXetcgWQZmVwgo8zRM3sRG8CHNxd5jggAcJuCQ15bV",
+    "QmTaVmJWhkBx3pNokBXNNAAEn5Xw3X2vHDvhAnSiygyknE",
+    "QmT2FPqnpQQLofCCrrbrUH583cEPF3jm7PTsFdZ1woi2ZJ",
+    "QmXbGato7DuvJMR8R34erW51fNhfEZxZNcNp68SE1YqLnp",
+    "QmeKHXvdJyogDs7yD7EjKtVwke5nMk68U4q49mLHZkMfBj",
+]
 
 PageTask = tuple[str, str, int, list[dict[str, Any]]]
 PreparedPage = tuple[
@@ -446,6 +456,12 @@ def process_musicxml_files(
     return all_lines, total_dropped, len(page_tasks)
 
 
+def _filter_skipped_pieces(paths: list[Path], skip_pieces: set[str]) -> list[Path]:
+    if not skip_pieces:
+        return paths
+    return [path for path in paths if path.stem not in skip_pieces]
+
+
 def convert_pdmx_native(
     target_files: int = DEFAULT_TARGET_FILES,
     use_gpu: bool = True,
@@ -460,12 +476,21 @@ def convert_pdmx_native(
         augment_debug_dir.mkdir(parents=True, exist_ok=True)
         debug_dir = augment_debug_dir
 
+    skip_pieces = set(SKIP_PIECES)
+
     eprint(
         f"Selecting {target_files} PDMX files not used by convert_pdmx.py (offset={_TARGET_FILES})"
     )
-    mxl_paths = load_filtered_paths(offset=_TARGET_FILES, limit=target_files)
+    mxl_paths = _filter_skipped_pieces(
+        load_filtered_paths(offset=_TARGET_FILES, limit=target_files),
+        skip_pieces,
+    )
     create_musicxml_and_svg_files_from_mxl(mxl_paths, str(rendered_scores_dir))
-    music_xml_files = sorted(rendered_scores_dir.rglob("*.musicxml"))
+    all_music_xml_files = sorted(rendered_scores_dir.rglob("*.musicxml"))
+    music_xml_files = _filter_skipped_pieces(all_music_xml_files, skip_pieces)
+    skipped_count = len(all_music_xml_files) - len(music_xml_files)
+    if skipped_count:
+        eprint(f"Skipping {skipped_count} pieces listed in SKIP_PIECES")
 
     all_lines, total_dropped, _ = process_musicxml_files(
         music_xml_files,
