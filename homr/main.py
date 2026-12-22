@@ -21,6 +21,7 @@ from homr.bar_line_detection import (
 from homr.bounding_boxes import (
     BoundingEllipse,
     RotatedBoundingBox,
+    TouchFilter,
     create_bounding_ellipses,
     create_rotated_bounding_boxes,
 )
@@ -315,7 +316,10 @@ class SingleStaffs:
 
 
 def detect_single_staffs_from_predictions(
-    predictions: InputPredictions, debug: Debug, to_input_image: PointMapping
+    predictions: InputPredictions,
+    debug: Debug,
+    to_input_image: PointMapping,
+    detect_notes: bool = True,
 ) -> SingleStaffs:
     symbols = predict_symbols(debug, predictions)
 
@@ -339,13 +343,15 @@ def detect_single_staffs_from_predictions(
 
     all_noteheads = [notehead.notehead for notehead in noteheads_with_stems]
     all_stems = [note.stem for note in noteheads_with_stems if note.stem is not None]
-    bar_lines_or_rests = [
+    notehead_filter = TouchFilter(all_noteheads)
+    stem_filter = TouchFilter(all_stems)
+    sized_bar_lines = detect_bar_lines(symbols.bar_lines, average_note_head_height)
+    bar_line_boxes = [
         line
-        for line in symbols.bar_lines
-        if not line.is_overlapping_with_any(all_noteheads)
-        and not line.is_overlapping_with_any(all_stems)
+        for line in sized_bar_lines
+        if not any(line.is_overlapping(all_noteheads[i]) for i in notehead_filter.candidates(line))
+        and not any(line.is_overlapping(all_stems[i]) for i in stem_filter.candidates(line))
     ]
-    bar_line_boxes = detect_bar_lines(bar_lines_or_rests, average_note_head_height)
     debug.write_bounding_boxes_alternating_colors("bar_lines", bar_line_boxes)
     eprint("Found " + str(len(bar_line_boxes)) + " bar lines")
 
@@ -366,8 +372,10 @@ def detect_single_staffs_from_predictions(
     debug.write_bounding_boxes_alternating_colors("staffs", staffs)
     add_bar_lines_to_staffs(staffs, bar_line_boxes)
 
-    notes = add_notes_to_staffs(
-        staffs, noteheads_with_stems, predictions.symbols, predictions.notehead
+    notes = (
+        add_notes_to_staffs(staffs, noteheads_with_stems, predictions.symbols, predictions.notehead)
+        if detect_notes
+        else []
     )
     return SingleStaffs(predictions, debug, to_input_image, staffs, notes)
 

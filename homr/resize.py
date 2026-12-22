@@ -1,5 +1,4 @@
-import numpy as np
-from PIL import Image
+import cv2
 
 from homr.type_definitions import NDArray
 
@@ -21,8 +20,8 @@ def calc_target_image_size(width: int, height: int) -> tuple[int, int]:
 
 
 def resize_image(image_arr: NDArray) -> NDArray:
-    image = Image.fromarray(image_arr)
-    tar_w, tar_h = calc_target_image_size(image.size[0], image.size[1])
+    tar_w, tar_h = calc_target_image_size(image_arr.shape[1], image_arr.shape[0])
     if tar_w == image_arr.shape[1] and tar_h == image_arr.shape[0]:
         return image_arr
-    return np.array(image.resize((tar_w, tar_h)))
+    interpolation = cv2.INTER_AREA if tar_w < image_arr.shape[1] else cv2.INTER_CUBIC
+    return cv2.resize(image_arr, (tar_w, tar_h), interpolation=interpolation)

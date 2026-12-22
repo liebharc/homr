@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import io
 import multiprocessing
+import os
 import subprocess
 from collections import Counter, deque
 from multiprocessing.pool import ApplyResult
@@ -126,15 +127,13 @@ def _render_width_for_page(page_stem: str) -> int:
     return RENDER_WIDTHS[idx]
 
 
-def _render_svg_to_bgr(svg_path: str, tmp_png: Path, render_width: int) -> NDArray:
-    subprocess.run(  # noqa: S603
-        ["rsvg-convert", "-w", str(render_width), "-o", str(tmp_png), svg_path],  # noqa: S607
-        check=True,
+def _render_svg_to_bgr(svg_path: str, render_width: int) -> NDArray:
+    png_bytes = subprocess.check_output(  # noqa: S603
+        ["rsvg-convert", "-w", str(render_width), svg_path],  # noqa: S607
     )
-    image: NDArray | None = cv2.imread(str(tmp_png), cv2.IMREAD_COLOR)
-    tmp_png.unlink(missing_ok=True)
+    image: NDArray | None = cv2.imdecode(np.frombuffer(png_bytes, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
-        raise ValueError(f"Failed to read rendered PNG from {svg_path}")
+        raise ValueError(f"Failed to decode rendered PNG from {svg_path}")
     return image
 
 
@@ -219,15 +218,13 @@ def _extract_file_pages(musicxml_path: Path) -> tuple[list[PageTask], Counter[st
     return tasks, dropped
 
 
-def _prepare_page(job: tuple[PageTask, Path, Path | None]) -> PreparedPage | None:
+def _prepare_page(job: tuple[PageTask, Path | None]) -> PreparedPage | None:
     """CPU worker stage 1: render SVG, phone-augment, and preprocess for SegNet."""
     from homr.main import preprocess_image  # noqa: PLC0415
 
-    (svg_path, page_stem, render_width, page_staffs), out_flat_dir, debug_dir = job
+    (svg_path, page_stem, render_width, page_staffs), debug_dir = job
     try:
-        flat_bgr = _render_svg_to_bgr(
-            svg_path, out_flat_dir / f"{page_stem}.flat.png", render_width
-        )
+        flat_bgr = _render_svg_to_bgr(svg_path, render_width)
         augmented, inv_warp = augment_page(flat_bgr)
         if debug_dir is not None:
             cv2.imwrite(
@@ -316,7 +313,9 @@ def _finish_page(
             preds, debug, to_input = postprocess_predictions(
                 preds, page_stem, False, crop_tl, cropped_shape
             )
-            single = detect_single_staffs_from_predictions(preds, debug, to_input)
+            single = detect_single_staffs_from_predictions(
+                preds, debug, to_input, detect_notes=False
+            )
             multi_staffs = repair_systems(debug, group_staffs(single.predictions, single.staffs))
     except Exception:
         dropped["homr found no staves"] += 1
@@ -337,15 +336,6 @@ def _finish_page(
     for row in multi_staffs:
         for staff in row.staffs:
             n += 1
-            try:
-                with contextlib.redirect_stderr(io.StringIO()):
-                    crop = staff_parsing.straighten_staff_image(
-                        Debug(image, page_stem, False), n, staff, image, regions
-                    )
-            except Exception:
-                dropped["homr could not straighten it"] += 1
-                continue
-
             left_pt, mid_pt, right_pt = _staff_sample_points(staff)
             ends = (to_flat(left_pt), to_flat(mid_pt), to_flat(right_pt))
             if None in ends:
@@ -365,6 +355,16 @@ def _finish_page(
             if match in matched_keys:
                 dropped["duplicate staff match"] += 1
                 continue
+
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    crop = staff_parsing.straighten_staff_image(
+                        Debug(image, page_stem, False), n, staff, image, regions
+                    )
+            except Exception:
+                dropped["homr could not straighten it"] += 1
+                continue
+
             matched_keys.add(match)
 
             name = f"{page_stem}-{n}"
@@ -390,6 +390,7 @@ def process_musicxml_files(
         f"(gpu={segnet_gpu}) + {workers} CPU workers"
     )
 
+    os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
     all_lines: list[str] = []
     total_dropped: Counter[str] = Counter()
     max_in_flight = workers * 2
@@ -414,9 +415,7 @@ def process_musicxml_files(
                 task = next(task_iter, None)
                 if task is None:
                     break
-                prep_queue.append(
-                    pool.apply_async(_prepare_page, ((task, out_flat_dir, debug_dir),))
-                )
+                prep_queue.append(pool.apply_async(_prepare_page, ((task, debug_dir),)))
 
         def drain_finished(block: bool = False) -> None:
             nonlocal pages_done

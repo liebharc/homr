@@ -6,11 +6,17 @@
 """
 
 from dataclasses import dataclass
+from statistics import NormalDist
 
 import cv2
 import numpy as np
 
 from homr.type_definitions import NDArray
+
+_STD_NORMAL_QUANTILES: NDArray = np.array(
+    [NormalDist().inv_cdf((i + 0.5) / 256.0) for i in range(256)],
+    dtype=np.float32,
+)
 
 
 @dataclass(frozen=True)
@@ -70,7 +76,7 @@ class InverseWarp:
 def _apply_paper_and_ink(flat_bgr: NDArray, rng: np.random.Generator) -> NDArray:
     """Turns a digital black-on-white render into printed ink on off-white/warm paper."""
     h, w = flat_bgr.shape[:2]
-    gray: NDArray = cv2.cvtColor(flat_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gray: NDArray = cv2.cvtColor(flat_bgr, cv2.COLOR_BGR2GRAY)
 
     # Print-weight variation: heavier/bled ink (erode bright) or thinner/faint print (dilate bright)
     if rng.random() < 0.45:
@@ -81,7 +87,7 @@ def _apply_paper_and_ink(flat_bgr: NDArray, rng: np.random.Generator) -> NDArray
         else:
             morphed = cv2.dilate(gray, kernel)
             alpha = float(rng.uniform(0.20, 0.45))
-        gray = alpha * morphed + (1.0 - alpha) * gray
+        gray = cv2.addWeighted(morphed, alpha, gray, 1.0 - alpha, 0.0)
 
     # Slight print softening so vector edges look like printed ink
     if rng.random() < 0.7:
@@ -90,7 +96,6 @@ def _apply_paper_and_ink(flat_bgr: NDArray, rng: np.random.Generator) -> NDArray
 
     # Printed ink is dark charcoal rather than pure black
     ink_level = float(rng.uniform(12.0, 48.0))
-    gray = ink_level + gray * ((255.0 - ink_level) / 255.0)
 
     # Paper tint in BGR: warm cream, off-white, or slightly cool white
     warmth = float(rng.uniform(-6.0, 18.0))
@@ -104,14 +109,22 @@ def _apply_paper_and_ink(flat_bgr: NDArray, rng: np.random.Generator) -> NDArray
         dtype=np.float32,
     )
 
-    page = (gray[:, :, None] / 255.0) * paper_bgr[None, None, :]
+    # Map grayscale directly to tinted paper via 256-entry per-channel LUTs
+    vals = ink_level + np.arange(256, dtype=np.float32) * ((255.0 - ink_level) / 255.0)
+    luts = np.clip((vals[:, None] / 255.0) * paper_bgr[None, :], 0.0, 255.0).astype(np.uint8)
+    page = cv2.merge([cv2.LUT(gray, luts[:, c]) for c in range(3)])
 
-    # Subtle paper fiber grain
-    grain_small = rng.normal(0.0, float(rng.uniform(1.5, 3.5)), size=(h // 4, w // 4, 1)).astype(
-        np.float32
+    # Subtle paper fiber grain (signed uint8 add/subtract avoids full-res float32 arrays)
+    grain_sigma = float(rng.uniform(1.5, 3.5))
+    grain_small = (
+        rng.standard_normal(size=(max(1, h // 4), max(1, w // 4)), dtype=np.float32) * grain_sigma
     )
-    grain = cv2.resize(grain_small, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
-    page = np.clip(page + grain, 0.0, 255.0).astype(np.uint8)
+    grain_pos_s = np.clip(np.round(grain_small), 0.0, 255.0).astype(np.uint8)
+    grain_neg_s = np.clip(np.round(-grain_small), 0.0, 255.0).astype(np.uint8)
+    grain_pos = cv2.resize(grain_pos_s, (w, h), interpolation=cv2.INTER_LINEAR)
+    grain_neg = cv2.resize(grain_neg_s, (w, h), interpolation=cv2.INTER_LINEAR)
+    page = cv2.add(page, cv2.cvtColor(grain_pos, cv2.COLOR_GRAY2BGR))
+    page = cv2.subtract(page, cv2.cvtColor(grain_neg, cv2.COLOR_GRAY2BGR))
     return page
 
 
@@ -120,8 +133,8 @@ def _apply_paper_and_ink(flat_bgr: NDArray, rng: np.random.Generator) -> NDArray
 # ---------------------------------------------------------------------------
 
 
-def _make_background(h: int, w: int, rng: np.random.Generator) -> NDArray:
-    """Generates a realistic surface behind the sheet: dark music stand, wood desk, or fabric."""
+def _make_background_float(h: int, w: int, rng: np.random.Generator) -> NDArray:
+    """Generates a realistic surface behind the sheet at the requested resolution (float32)."""
     kind = int(rng.integers(0, 3))
 
     if kind == 0:
@@ -129,7 +142,7 @@ def _make_background(h: int, w: int, rng: np.random.Generator) -> NDArray:
         base = np.array(
             [rng.uniform(22, 55), rng.uniform(22, 55), rng.uniform(24, 58)], dtype=np.float32
         )
-        noise = rng.normal(0.0, 5.0, size=(h // 4, w // 4, 1)).astype(np.float32)
+        noise = rng.standard_normal(size=(max(1, h // 2), max(1, w // 2)), dtype=np.float32) * 5.0
         tex = cv2.resize(noise, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
         bg = base[None, None, :] + tex
     elif kind == 1:
@@ -139,9 +152,11 @@ def _make_background(h: int, w: int, rng: np.random.Generator) -> NDArray:
         b = r * float(rng.uniform(0.40, 0.58))
         base = np.array([b, g, r], dtype=np.float32)
         horizontal = rng.random() < 0.5
-        small_shape = (h // 4, max(4, w // 64)) if horizontal else (max(4, h // 64), w // 4)
-        streaks = rng.normal(0.0, float(rng.uniform(8.0, 18.0)), size=small_shape).astype(
-            np.float32
+        small_shape = (
+            (max(2, h // 2), max(4, w // 32)) if horizontal else (max(4, h // 32), max(2, w // 2))
+        )
+        streaks = rng.standard_normal(size=small_shape, dtype=np.float32) * float(
+            rng.uniform(8.0, 18.0)
         )
         grain = cv2.resize(streaks, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
         bg = base[None, None, :] + grain
@@ -152,11 +167,18 @@ def _make_background(h: int, w: int, rng: np.random.Generator) -> NDArray:
             [val + rng.uniform(-10, 10), val + rng.uniform(-8, 8), val + rng.uniform(-10, 10)],
             dtype=np.float32,
         )
-        noise = rng.normal(0.0, 6.0, size=(h // 3, w // 3, 1)).astype(np.float32)
+        noise = rng.standard_normal(size=(max(1, h // 2), max(1, w // 2)), dtype=np.float32) * 6.0
         tex = cv2.resize(noise, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
         bg = base[None, None, :] + tex
 
-    return np.clip(bg, 0.0, 255.0).astype(np.uint8)
+    return np.clip(bg, 0.0, 255.0)
+
+
+def _make_background(h: int, w: int, rng: np.random.Generator) -> NDArray:
+    """Generates a realistic surface behind the sheet: dark music stand, wood desk, or fabric."""
+    bh, bw = max(4, h // 2), max(4, w // 2)
+    bg_half = _make_background_float(bh, bw, rng).astype(np.uint8)
+    return cv2.resize(bg_half, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
 def warp_page_onto_background(
@@ -256,8 +278,17 @@ def warp_page_onto_background(
         bend_phase=bend_phase,
         bend_y_slope=bend_y_slope,
     )
-    gx, gy = np.meshgrid(np.arange(out_w, dtype=np.float32), np.arange(out_h, dtype=np.float32))
-    map_x, map_y = inv_warp.map_grid(gx, gy)
+    gw, gh = max(2, out_w // 4), max(2, out_h // 4)
+    xs = (np.arange(gw, dtype=np.float32) + np.float32(0.5)) * np.float32(out_w / gw) - np.float32(
+        0.5
+    )
+    ys = (np.arange(gh, dtype=np.float32) + np.float32(0.5)) * np.float32(out_h / gh) - np.float32(
+        0.5
+    )
+    gx_s, gy_s = np.meshgrid(xs, ys)
+    map_x_s, map_y_s = inv_warp.map_grid(gx_s, gy_s)
+    map_x = cv2.resize(map_x_s, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+    map_y = cv2.resize(map_y_s, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
 
     # Warp with BORDER_REPLICATE so page edges stay clean when composited over the background
     warped_page = cv2.remap(
@@ -268,24 +299,45 @@ def warp_page_onto_background(
         borderMode=cv2.BORDER_REPLICATE,
     )
 
-    in_page = (map_x >= 0) & (map_x < w) & (map_y >= 0) & (map_y < h)
-    mask = in_page.astype(np.float32)
-    soft_mask = cv2.GaussianBlur(mask, (3, 3), sigmaX=0.6)
-
-    bg = _make_background(out_h, out_w, rng).astype(np.float32)
-
-    # Drop shadow under the paper edge onto the background
+    # Drop shadow computed on the 1/4-res mask and applied to the 1/2-res background
+    mask_s = ((map_x_s >= 0) & (map_x_s < w) & (map_y_s >= 0) & (map_y_s < h)).astype(np.float32)
     dx = int(rng.integers(-12, 13))
     dy = int(rng.integers(4, 16))
-    shifted_mask = np.roll(np.roll(mask, dy, axis=0), dx, axis=1)
-    edge_shadow = cv2.GaussianBlur(shifted_mask, (0, 0), sigmaX=float(rng.uniform(6.0, 14.0)))
-    bg *= 1.0 - float(rng.uniform(0.25, 0.50)) * edge_shadow[:, :, None]
-
-    composed = warped_page.astype(np.float32) * soft_mask[:, :, None] + bg * (
-        1.0 - soft_mask[:, :, None]
+    shifted_mask_s = np.roll(
+        np.roll(mask_s, round(dy * gh / out_h), axis=0), round(dx * gw / out_w), axis=1
+    )
+    shadow_sigma = float(rng.uniform(6.0, 14.0))
+    edge_shadow_s = cv2.GaussianBlur(
+        shifted_mask_s, (0, 0), sigmaX=max(0.5, shadow_sigma * (gw / out_w))
     )
 
-    return np.clip(composed, 0.0, 255.0).astype(np.uint8), inv_warp
+    bh, bw = max(4, out_h // 2), max(4, out_w // 2)
+    bg_half = _make_background_float(bh, bw, rng)
+    edge_shadow_half = cv2.resize(edge_shadow_s, (bw, bh), interpolation=cv2.INTER_LINEAR)
+    bg_half *= 1.0 - float(rng.uniform(0.25, 0.50)) * edge_shadow_half[:, :, None]
+    bg = cv2.resize(
+        np.clip(bg_half, 0.0, 255.0).astype(np.uint8),
+        (out_w, out_h),
+        interpolation=cv2.INTER_LINEAR,
+    )
+
+    # Composite in uint8, alpha-blending only the thin 3px border band
+    in_page = ((map_x >= 0) & (map_x < w) & (map_y >= 0) & (map_y < h)).astype(np.uint8) * 255
+    soft_mask = cv2.GaussianBlur(in_page, (3, 3), sigmaX=0.6)
+    composed = warped_page
+    outside_u8 = (soft_mask == 0).astype(np.uint8)
+    cv2.copyTo(bg, outside_u8, composed)
+    edge_ys, edge_xs = np.nonzero(cv2.inRange(soft_mask, 1, 254))
+    if edge_ys.size > 0:
+        alpha = soft_mask[edge_ys, edge_xs].astype(np.float32)[:, None] * np.float32(1.0 / 255.0)
+        composed[edge_ys, edge_xs] = np.clip(
+            warped_page[edge_ys, edge_xs].astype(np.float32) * alpha
+            + bg[edge_ys, edge_xs].astype(np.float32) * (np.float32(1.0) - alpha),
+            0.0,
+            255.0,
+        ).astype(np.uint8)
+
+    return composed, inv_warp
 
 
 # ---------------------------------------------------------------------------
@@ -360,7 +412,8 @@ def _build_lighting_field(h: int, w: int, rng: np.random.Generator) -> NDArray:
     field *= wb[None, None, :]
 
     field = np.clip(field, 0.45, 1.35)
-    return cv2.resize(field, (w, h), interpolation=cv2.INTER_LINEAR)
+    field_u8 = np.clip(np.round(field * np.float32(128.0)), 0.0, 255.0).astype(np.uint8)
+    return cv2.resize(field_u8, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
 def apply_phone_camera_effects(
@@ -373,9 +426,9 @@ def apply_phone_camera_effects(
 
     h, w = photo_bgr.shape[:2]
 
-    # 1-4. Smooth lighting, cast shadows, vignetting, and white balance in one pass
-    field = _build_lighting_field(h, w, rng)
-    img: NDArray = np.clip(photo_bgr.astype(np.float32) * field, 0.0, 255.0).astype(np.uint8)
+    # 1-4. Smooth lighting, cast shadows, vignetting, and white balance in one uint8 SIMD pass
+    field_u8 = _build_lighting_field(h, w, rng)
+    img: NDArray = cv2.multiply(photo_bgr, field_u8, scale=1.0 / 128.0)
 
     # 5. Mild camera defocus blur (kept gentle so staff lines stay readable)
     if rng.random() < 0.65:
@@ -389,13 +442,30 @@ def apply_phone_camera_effects(
     )
     img = cv2.LUT(img, lut)
 
-    # 7. Phone ISO sensor noise
+    # 7. Phone ISO sensor noise (uniform bytes + exact Gaussian inverse-CDF LUT)
     noise_sigma = float(rng.uniform(2.0, 6.5))
-    luma_noise = rng.normal(0.0, noise_sigma, size=(h, w)).astype(np.int16)
-    chroma_small = rng.normal(0.0, noise_sigma * 0.35, size=(h // 4, w // 4, 3)).astype(np.int16)
-    chroma_noise = cv2.resize(chroma_small, (w, h), interpolation=cv2.INTER_LINEAR)
-    noisy = img.astype(np.int16) + luma_noise[:, :, None] + chroma_noise
-    img = np.clip(noisy, 0, 255).astype(np.uint8)
+    u_luma = np.frombuffer(rng.bytes(h * w), dtype=np.uint8).reshape(h, w)
+    scaled_luma = _STD_NORMAL_QUANTILES * np.float32(noise_sigma)
+    luma_pos = cv2.LUT(u_luma, np.clip(np.round(scaled_luma), 0.0, 255.0).astype(np.uint8))
+    luma_neg = cv2.LUT(u_luma, np.clip(np.round(-scaled_luma), 0.0, 255.0).astype(np.uint8))
+    img = cv2.add(img, cv2.cvtColor(luma_pos, cv2.COLOR_GRAY2BGR))
+    img = cv2.subtract(img, cv2.cvtColor(luma_neg, cv2.COLOR_GRAY2BGR))
+
+    chroma_small = rng.standard_normal(
+        size=(max(1, h // 4), max(1, w // 4), 3), dtype=np.float32
+    ) * (noise_sigma * 0.35)
+    chroma_pos = cv2.resize(
+        np.clip(np.round(chroma_small), 0.0, 255.0).astype(np.uint8),
+        (w, h),
+        interpolation=cv2.INTER_LINEAR,
+    )
+    chroma_neg = cv2.resize(
+        np.clip(np.round(-chroma_small), 0.0, 255.0).astype(np.uint8),
+        (w, h),
+        interpolation=cv2.INTER_LINEAR,
+    )
+    img = cv2.add(img, chroma_pos)
+    img = cv2.subtract(img, chroma_neg)
 
     # 8. Smartphone JPEG compression
     if rng.random() < 0.9:
