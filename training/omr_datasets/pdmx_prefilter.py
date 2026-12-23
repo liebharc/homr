@@ -16,6 +16,7 @@ from training.omr_datasets.convert_pdmx import (
 MAX_TRACKS = 4
 MAX_COMPLEXITY = 3
 MIN_BARS = 4
+MAX_BARS = 300
 MAX_DENSITY = 45.0
 
 
@@ -35,6 +36,7 @@ def _parse_candidate(
     max_tracks: int,
     max_complexity: int,
     min_bars: int,
+    max_bars: int,
     max_density: float,
 ) -> _Candidate | None:
     if (
@@ -53,7 +55,11 @@ def _parse_candidate(
     except (ValueError, KeyError):
         return None
 
-    if not (1 <= n_tracks <= max_tracks) or complexity > max_complexity or bars < min_bars:
+    if (
+        not (1 <= n_tracks <= max_tracks)
+        or complexity > max_complexity
+        or not (min_bars <= bars <= max_bars)
+    ):
         return None
 
     density = notes_per_bar / n_tracks
@@ -97,6 +103,7 @@ def load_complex_pdmx_paths(
     max_tracks: int = MAX_TRACKS,
     max_complexity: int = MAX_COMPLEXITY,
     min_bars: int = MIN_BARS,
+    max_bars: int = MAX_BARS,
     max_density: float = MAX_DENSITY,
 ) -> list[Path]:
     """
@@ -120,6 +127,7 @@ def load_complex_pdmx_paths(
                 max_tracks=max_tracks,
                 max_complexity=max_complexity,
                 min_bars=min_bars,
+                max_bars=max_bars,
                 max_density=max_density,
             )
             if candidate is not None:

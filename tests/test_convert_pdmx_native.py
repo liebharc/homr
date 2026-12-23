@@ -1,9 +1,13 @@
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 import numpy as np
 
 from homr.model import Staff, StaffPoint
+from training.omr_datasets.convert_lieder import _MUSESCORE_RUN_ENV, _kill_tagged_descendants
 from training.omr_datasets.convert_pdmx_native import (
     RENDER_WIDTHS,
     _filter_skipped_pieces,
@@ -12,6 +16,7 @@ from training.omr_datasets.convert_pdmx_native import (
     _staff_sample_points,
 )
 from training.omr_datasets.page_augment import augment_page
+from training.omr_datasets.pdmx_prefilter import _parse_candidate
 
 
 class TestConvertPdmxNative(unittest.TestCase):
@@ -89,3 +94,65 @@ class TestConvertPdmxNative(unittest.TestCase):
             ],
         )
         self.assertEqual(_filter_skipped_pieces(paths, set()), paths)
+
+    def test_parse_candidate_enforces_max_bars(self) -> None:
+        base_row = {
+            "subset:no_license_conflict": "True",
+            "subset:all_valid": "True",
+            "subset:deduplicated": "True",
+            "n_tracks": "1",
+            "complexity": "2",
+            "notes_per_bar": "16.0",
+            "pitch_class_entropy": "3.0",
+            "mxl": "./mxl/QmTest.mxl",
+        }
+        within = _parse_candidate(
+            {**base_row, "song_length.bars": "300"},
+            Path("pdmx"),
+            set(),
+            max_tracks=4,
+            max_complexity=3,
+            min_bars=4,
+            max_bars=300,
+            max_density=45.0,
+        )
+        self.assertIsNotNone(within)
+
+        too_long = _parse_candidate(
+            {**base_row, "song_length.bars": "301"},
+            Path("pdmx"),
+            set(),
+            max_tracks=4,
+            max_complexity=3,
+            min_bars=4,
+            max_bars=300,
+            max_density=45.0,
+        )
+        self.assertIsNone(too_long)
+
+    def test_kill_tagged_descendants_kills_only_matching_detached_process(self) -> None:
+        if not Path("/proc").is_dir():
+            self.skipTest("/proc not available")
+
+        tag = f"test-{os.getpid()}"
+        tagged_env = {**os.environ, _MUSESCORE_RUN_ENV: tag}
+        other_env = {**os.environ, _MUSESCORE_RUN_ENV: f"{tag}-other"}
+
+        tagged = subprocess.Popen(  # noqa: S603
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            env=tagged_env,
+            start_new_session=True,
+        )
+        other = subprocess.Popen(  # noqa: S603
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            env=other_env,
+            start_new_session=True,
+        )
+        try:
+            _kill_tagged_descendants(tag)
+            tagged.wait(timeout=5)
+            self.assertNotEqual(tagged.returncode, 0)
+            self.assertIsNone(other.poll())
+        finally:
+            other.kill()
+            other.wait(timeout=5)
