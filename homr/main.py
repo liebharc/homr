@@ -21,6 +21,7 @@ from homr.bar_line_detection import (
 from homr.bounding_boxes import (
     BoundingEllipse,
     RotatedBoundingBox,
+    TouchFilter,
     create_bounding_ellipses,
     create_rotated_bounding_boxes,
 )
@@ -121,6 +122,39 @@ def replace_extension(path: str, new_extension: str) -> str:
     return os.path.splitext(path)[0] + new_extension
 
 
+def preprocess_image(image: NDArray) -> tuple[NDArray, NDArray, tuple[int, int], tuple[int, ...]]:
+    """Autocrops, resizes, and applies CLAHE before SegNet."""
+    cropped, crop_top_left = autocrop_with_offset(image)
+    cropped_shape = cropped.shape
+    resized = resize_image(cropped)
+    preprocessed = color_adjust.apply_clahe(resized)
+    return resized, preprocessed, crop_top_left, cropped_shape
+
+
+def postprocess_predictions(
+    predictions: InputPredictions,
+    image_path: str,
+    enable_debug: bool,
+    crop_top_left: tuple[int, int],
+    cropped_shape: tuple[int, ...],
+) -> tuple[InputPredictions, Debug, PointMapping]:
+    """Filters SegNet masks, strengthens staff lines, and builds the coordinate map."""
+    to_input_image = chain(
+        undo_resize(cropped_shape, predictions.preprocessed.shape), undo_crop(*crop_top_left)
+    )
+    debug = Debug(predictions.original, image_path, enable_debug)
+    debug.write_image("color_adjust", predictions.preprocessed)
+
+    predictions = filter_predictions(predictions, debug)
+    predictions.staff = make_lines_stronger(predictions.staff, (1, 2))
+    debug.write_threshold_image("staff", predictions.staff)
+    debug.write_threshold_image("symbols", predictions.symbols)
+    debug.write_threshold_image("stems_rest", predictions.stems_rest)
+    debug.write_threshold_image("notehead", predictions.notehead)
+    debug.write_threshold_image("clefs_keys", predictions.clefs_keys)
+    return predictions, debug, to_input_image
+
+
 def load_and_preprocess_predictions(
     image_path: str, enable_debug: bool, enable_cache: bool, segnet_use_gpu: bool
 ) -> tuple[InputPredictions, Debug, PointMapping]:
@@ -132,26 +166,11 @@ def load_and_preprocess_predictions(
         raise InvalidProgramArgumentException(
             "The file format is not supported, please provide a JPG or PNG image file:" + image_path
         )
-    image, crop_top_left = autocrop_with_offset(image)
-    cropped_shape = image.shape
-    image = resize_image(image)
-    preprocessed = color_adjust.apply_clahe(image)
-    predictions = get_predictions(image, preprocessed, image_path, enable_cache, segnet_use_gpu)
-    to_input_image = chain(
-        undo_resize(cropped_shape, predictions.preprocessed.shape), undo_crop(*crop_top_left)
+    resized, preprocessed, crop_top_left, cropped_shape = preprocess_image(image)
+    predictions = get_predictions(resized, preprocessed, image_path, enable_cache, segnet_use_gpu)
+    return postprocess_predictions(
+        predictions, image_path, enable_debug, crop_top_left, cropped_shape
     )
-    debug = Debug(predictions.original, image_path, enable_debug)
-    debug.write_image("color_adjust", preprocessed)
-
-    predictions = filter_predictions(predictions, debug)
-
-    predictions.staff = make_lines_stronger(predictions.staff, (1, 2))
-    debug.write_threshold_image("staff", predictions.staff)
-    debug.write_threshold_image("symbols", predictions.symbols)
-    debug.write_threshold_image("stems_rest", predictions.stems_rest)
-    debug.write_threshold_image("notehead", predictions.notehead)
-    debug.write_threshold_image("clefs_keys", predictions.clefs_keys)
-    return predictions, debug, to_input_image
 
 
 def predict_symbols(debug: Debug, predictions: InputPredictions) -> PredictedSymbols:
@@ -296,10 +315,12 @@ class SingleStaffs:
     notes: list[Note]
 
 
-def detect_single_staffs(image_path: str, config: ProcessingConfig) -> SingleStaffs:
-    predictions, debug, to_input_image = load_and_preprocess_predictions(
-        image_path, config.enable_debug, config.enable_cache, config.segnet_use_gpu
-    )
+def detect_single_staffs_from_predictions(
+    predictions: InputPredictions,
+    debug: Debug,
+    to_input_image: PointMapping,
+    detect_notes: bool = True,
+) -> SingleStaffs:
     symbols = predict_symbols(debug, predictions)
 
     symbols.staff_fragments = break_wide_fragments(symbols.staff_fragments)
@@ -322,13 +343,15 @@ def detect_single_staffs(image_path: str, config: ProcessingConfig) -> SingleSta
 
     all_noteheads = [notehead.notehead for notehead in noteheads_with_stems]
     all_stems = [note.stem for note in noteheads_with_stems if note.stem is not None]
-    bar_lines_or_rests = [
+    notehead_filter = TouchFilter(all_noteheads)
+    stem_filter = TouchFilter(all_stems)
+    sized_bar_lines = detect_bar_lines(symbols.bar_lines, average_note_head_height)
+    bar_line_boxes = [
         line
-        for line in symbols.bar_lines
-        if not line.is_overlapping_with_any(all_noteheads)
-        and not line.is_overlapping_with_any(all_stems)
+        for line in sized_bar_lines
+        if not any(line.is_overlapping(all_noteheads[i]) for i in notehead_filter.candidates(line))
+        and not any(line.is_overlapping(all_stems[i]) for i in stem_filter.candidates(line))
     ]
-    bar_line_boxes = detect_bar_lines(bar_lines_or_rests, average_note_head_height)
     debug.write_bounding_boxes_alternating_colors("bar_lines", bar_line_boxes)
     eprint("Found " + str(len(bar_line_boxes)) + " bar lines")
 
@@ -349,10 +372,19 @@ def detect_single_staffs(image_path: str, config: ProcessingConfig) -> SingleSta
     debug.write_bounding_boxes_alternating_colors("staffs", staffs)
     add_bar_lines_to_staffs(staffs, bar_line_boxes)
 
-    notes = add_notes_to_staffs(
-        staffs, noteheads_with_stems, predictions.symbols, predictions.notehead
+    notes = (
+        add_notes_to_staffs(staffs, noteheads_with_stems, predictions.symbols, predictions.notehead)
+        if detect_notes
+        else []
     )
     return SingleStaffs(predictions, debug, to_input_image, staffs, notes)
+
+
+def detect_single_staffs(image_path: str, config: ProcessingConfig) -> SingleStaffs:
+    predictions, debug, to_input_image = load_and_preprocess_predictions(
+        image_path, config.enable_debug, config.enable_cache, config.segnet_use_gpu
+    )
+    return detect_single_staffs_from_predictions(predictions, debug, to_input_image)
 
 
 def group_staffs(predictions: InputPredictions, staffs: list[Staff]) -> list[MultiStaff]:

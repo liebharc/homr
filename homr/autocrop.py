@@ -26,10 +26,18 @@ def _chromaticity(pixels: NDArray) -> NDArray:
     return values / values.sum(axis=-1, keepdims=True)
 
 
+def _subsample_pixels(pixels: NDArray, max_samples: int = 10000) -> NDArray:
+    flat = pixels.reshape(-1, 3)
+    if len(flat) <= max_samples:
+        return flat
+    step = len(flat) // max_samples
+    return flat[::step]
+
+
 def _is_paper(pixels: NDArray, paper_chromaticity: NDArray) -> bool:
     if pixels.size == 0:
         return True
-    chromaticity = np.median(_chromaticity(pixels.reshape(-1, 3)), axis=0)
+    chromaticity = np.median(_chromaticity(_subsample_pixels(pixels)), axis=0)
     return bool(np.abs(chromaticity - paper_chromaticity).sum() <= max_chromaticity_difference)
 
 
@@ -54,23 +62,32 @@ def _keep_sides_with_paper(
     return left, top, right - left, bottom - top
 
 
-def _remove_surroundings(crop: NDArray, sheet: NDArray, paper: NDArray) -> NDArray:
+def _remove_surroundings(
+    crop: NDArray, sheet: NDArray, paper: NDArray, paper_chromaticity: NDArray
+) -> NDArray:
     """
     Removes what is beside the sheet, e.g. the corners of a desk beside a rotated
     sheet, by filling it with the color of the paper. The sheet itself is unchanged.
     """
     beside_sheet = np.full(crop.shape[:2], 1, dtype=np.uint8)
     cv2.fillPoly(beside_sheet, [cv2.convexHull(sheet)], 0)
+    ys, xs = np.nonzero(beside_sheet)
+    if ys.size == 0:
+        return crop
     paper_color = np.median(paper, axis=0)
-    paper_chromaticity = np.median(_chromaticity(paper), axis=0)
     # Single pixels are too noisy to compare their color
     smooth = cv2.blur(crop, (7, 7))
-    difference = np.abs(_chromaticity(smooth) - paper_chromaticity).sum(axis=2)
+    beside_pixels = smooth[ys, xs]
+    difference = np.abs(_chromaticity(beside_pixels) - paper_chromaticity).sum(axis=1)
     # The color of dark pixels is noise, e.g. ink in a shadow must stay
-    bright = smooth.mean(axis=2) > 0.25 * paper_color.mean()
-    background = beside_sheet & bright & (difference > max_chromaticity_difference)
+    bright = beside_pixels.mean(axis=1) > 0.25 * paper_color.mean()
+    is_bg = bright & (difference > max_chromaticity_difference)
+    if not np.any(is_bg):
+        return crop
+    background = np.zeros(crop.shape[:2], dtype=np.uint8)
+    background[ys[is_bg], xs[is_bg]] = 1
     # Also the pixels at the edge of the paper, which mix paper and background
-    background = cv2.dilate(background.astype(np.uint8), np.ones((5, 5), np.uint8))
+    background = cv2.dilate(background, np.ones((5, 5), np.uint8))
     result = crop.copy()
     result[(background & beside_sheet) > 0] = paper_color.astype(np.uint8)
     return result
@@ -118,7 +135,9 @@ def autocrop_with_offset(img: NDArray) -> tuple[NDArray, tuple[int, int]]:
     if is_full_page_view:
         return img, (0, 0)
     # A sample of the paper is enough to know its color
-    paper = img[y : y + h, x : x + w][thresh[y : y + h, x : x + w] > 0][::10]
+    paper = _subsample_pixels(
+        img[y : y + h : 4, x : x + w : 4][thresh[y : y + h : 4, x : x + w : 4] > 0]
+    )
     if len(paper) == 0:
         return img, (0, 0)
     paper_chromaticity = np.median(_chromaticity(paper), axis=0)
@@ -131,4 +150,4 @@ def autocrop_with_offset(img: NDArray) -> tuple[NDArray, tuple[int, int]]:
         return img, (0, 0)
 
     crop = img[y : y + h, x : x + w]
-    return _remove_surroundings(crop, big_contour - (x, y), paper), (x, y)  # type: ignore
+    return _remove_surroundings(crop, big_contour - (x, y), paper, paper_chromaticity), (x, y)  # type: ignore

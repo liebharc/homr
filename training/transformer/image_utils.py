@@ -303,6 +303,34 @@ def _make_geometric_transforms(allow_occlusions: bool) -> A.Compose:
 
 
 _geometric_transforms: dict[bool, A.Compose] = {}
+_native_transforms: A.Compose | None = None
+
+
+def _get_native_transforms() -> A.Compose:
+    global _native_transforms  # noqa: PLW0603
+    if _native_transforms is None:
+        _native_transforms = A.Compose(
+            [
+                A.Rotate(limit=1.0, border_mode=cv2.BORDER_REPLICATE, p=0.4),
+                A.RandomBrightnessContrast(brightness_limit=0.1, contrast_limit=0.1, p=0.5),
+                A.GaussianBlur(blur_limit=(3, 3), sigma_limit=(0.1, 0.4), p=0.3),
+                A.CoarseDropout(
+                    num_holes_range=(1, 4),
+                    hole_height_range=(8, 20),
+                    hole_width_range=(15, 40),
+                    fill="random_uniform",
+                    p=0.25,
+                ),
+            ]
+        )
+    return _native_transforms
+
+
+def distort_native_image(image: NDArray) -> NDArray:
+    """Light augmentation for already photo-augmented, straightened staff crops."""
+    if np.random.random() < 0.1:
+        return image
+    return _get_native_transforms()(image=image)["image"]
 
 
 def distort_image(image: NDArray, allow_occlusions: bool = False) -> NDArray:
