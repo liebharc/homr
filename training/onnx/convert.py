@@ -192,6 +192,15 @@ def convert_decoder(overwrite: bool) -> str | None:
     return path_out
 
 
+class SegnetWrapper(torch.nn.Module):
+    def __init__(self, model: torch.nn.Module) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(self, image: torch.Tensor) -> torch.Tensor:
+        return self.model(image).argmax(dim=1).to(torch.uint8)
+
+
 def convert_segnet(overwrite: bool) -> str | None:
     """
     Converts the segnet model to onnx.
@@ -208,11 +217,14 @@ def convert_segnet(overwrite: bool) -> str | None:
     model.load_state_dict(torch.load(segnet_path_torch, weights_only=True), strict=True)
     model.eval()
 
+    wrapped_model = SegnetWrapper(model)
+    wrapped_model.eval()
+
     # Input dimension is 1x3x320x320
     sample_inputs = torch.randn(8, 3, 320, 320)
 
     torch.onnx.export(
-        model,
+        wrapped_model,
         sample_inputs,  # type: ignore
         path_out,
         opset_version=18,
