@@ -24,11 +24,22 @@ pdmx_train_index = os.path.join(pdmx_root, "index.txt")
 flat_pdmx = os.path.join(pdmx_root, "flat")
 rendered_scores = os.path.join(pdmx_root, "rendered_scores")
 
+from training.omr_datasets.pdmx_prefilter import load_complex_pdmx_paths
+
 # Complexity 3 often has octave shifts (unsupported) and long sequences (see max_seq_len),
 # so we skip attempting those files rather than waste time converting ones we'd filter out later.
 _MAX_COMPLEXITY = 2
 _MAX_TRACKS = 2
 _TARGET_FILES = 10000  # ~50K images
+_SKIP_PIECES = [
+    "QmasTgsjmydH77WCvozPPQVyTj3jXTCMRNEba1LoYpNEFV",
+    "QmZWid89Eio6kTXKfLVbteZNSfdP81eaUEYFJ1cU6CDUMV",
+    "QmVGTXetcgWQZmVwgo8zRM3sRG8CHNxd5jggAcJuCQ15bV",
+    "QmTaVmJWhkBx3pNokBXNNAAEn5Xw3X2vHDvhAnSiygyknE",
+    "QmT2FPqnpQQLofCCrrbrUH583cEPF3jm7PTsFdZ1woi2ZJ",
+    "QmXbGato7DuvJMR8R34erW51fNhfEZxZNcNp68SE1YqLnp",
+    "QmeKHXvdJyogDs7yD7EjKtVwke5nMk68U4q49mLHZkMfBj",
+]
 
 
 def _load_filtered_paths() -> list[Path]:
@@ -82,6 +93,12 @@ def convert_token_and_image_pdmx(path: Path) -> list[str]:
     return convert_xml_and_svg_file(path, False, flat_pdmx)
 
 
+def _filter_skipped_pieces(paths: list[Path], skip_pieces: list[str]) -> list[Path]:
+    if not skip_pieces:
+        return paths
+    return [path for path in paths if path.stem not in skip_pieces]
+
+
 def convert_pdmx(only_recreate_token_files: bool = False) -> None:
     os.makedirs(pdmx_root, exist_ok=True)
     os.makedirs(flat_pdmx, exist_ok=True)
@@ -106,6 +123,16 @@ def convert_pdmx(only_recreate_token_files: bool = False) -> None:
     eprint("Reading CSV and applying filters")
     mxl_paths = _load_filtered_paths()
     eprint(f"{len(mxl_paths)} files pass pre-filters (c<={_MAX_COMPLEXITY}, tracks<={_MAX_TRACKS})")
+
+    # complex paths
+    mxl_paths.extend(
+        _filter_skipped_pieces(
+            load_complex_pdmx_paths(
+                exclude=mxl_paths, limit=5000, csv_path=pdmx_csv, mxl_root=pdmx_root
+            ),
+            _SKIP_PIECES,
+        )
+    )
 
     create_musicxml_and_svg_files_from_mxl(mxl_paths, rendered_scores)
     music_xml_files = list(Path(rendered_scores).rglob("*.musicxml"))
