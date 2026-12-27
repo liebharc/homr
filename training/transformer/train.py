@@ -1,3 +1,4 @@
+import math
 import os
 import shutil
 import sys
@@ -71,6 +72,69 @@ class FreezeCallback(TrainerCallback):
             self._backbone_frozen = False
 
 
+class EmaCallback(TrainerCallback):
+    """
+    Keeps an exponential moving average of the weights.
+    Evaluation and checkpoints use the averaged weights, training continues on the raw ones.
+    """
+
+    raw_weights_file = "raw_weights.pt"
+
+    def __init__(self, decay: float = 0.9998, resume_from_checkpoint: str | None = None):
+        self.decay = decay
+        self.resume_from_checkpoint = resume_from_checkpoint
+        self.params: list[torch.Tensor] = []
+        self.ema: list[torch.Tensor] = []
+        self.raw: list[torch.Tensor] = []
+        self.swapped = False
+
+    def on_train_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        self.params = [p.data for p in kwargs["model"].parameters()]
+        # A checkpoint holds the averaged weights, the raw ones are saved next to them
+        self.ema = [p.detach().clone().float() for p in self.params]
+        if not self.resume_from_checkpoint:
+            return
+        raw_file = os.path.join(self.resume_from_checkpoint, self.raw_weights_file)
+        if os.path.exists(raw_file):
+            raw = torch.load(raw_file, map_location="cpu")
+            for p, r in zip(self.params, raw, strict=True):
+                p.copy_(r)
+
+    def on_step_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        step = state.global_step
+        decay = min(self.decay, (1 + step) / (10 + step))
+        torch._foreach_lerp_(self.ema, [p.float() for p in self.params], 1 - decay)
+
+    def on_epoch_end(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        # Runs before evaluation and saving: both see the averaged weights
+        self.raw = [p.detach().clone() for p in self.params]
+        for p, e in zip(self.params, self.ema, strict=True):
+            p.copy_(e)
+        self.swapped = True
+
+    def on_save(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        if self.swapped and state.is_world_process_zero:
+            checkpoint = os.path.join(args.output_dir or "", f"checkpoint-{state.global_step}")
+            torch.save([r.cpu() for r in self.raw], os.path.join(checkpoint, self.raw_weights_file))
+
+    def on_epoch_begin(
+        self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs: Any
+    ) -> None:
+        if self.swapped:
+            for p, r in zip(self.params, self.raw, strict=True):
+                p.copy_(r)
+            self.raw = []
+            self.swapped = False
+
+
 def load_training_index(file_path: str) -> list[str]:
     with open(file_path) as f:
         return f.readlines()
@@ -142,7 +206,7 @@ def train_transformer(
 ) -> None:
     distribute = Distribute()
 
-    number_of_epochs = 100
+    number_of_epochs = 20
     if smoke_test:
         number_of_epochs = 10
     elif fine_tune:
@@ -197,6 +261,24 @@ def train_transformer(
 
     batch_size = 16  # 16gb vram
     eval_batch_size = 32
+    gradient_accumulation_steps = max(1, 2 // distribute.get_world_size())
+    steps_per_epoch = math.ceil(
+        len(datasets["train"])
+        / (batch_size * gradient_accumulation_steps * distribute.get_world_size())
+    )
+    total_steps = steps_per_epoch * number_of_epochs
+    if fine_tune:
+        schedule: dict[str, Any] = {"lr_scheduler_type": "cosine", "warmup_ratio": 0.1}
+    else:
+        # Warmup 2 epochs, constant learning rate, then decay over the last 20% of the steps
+        schedule = {
+            "lr_scheduler_type": "warmup_stable_decay",
+            "warmup_steps": 2 * steps_per_epoch,
+            "lr_scheduler_kwargs": {
+                "num_decay_steps": int(0.2 * total_steps),
+                "decay_type": "1-sqrt",
+            },
+        }
 
     train_args = TrainingArguments(
         checkpoint_folder,
@@ -205,13 +287,12 @@ def train_transformer(
         save_strategy="epoch",
         learning_rate=1e-5 if fine_tune else 1e-4,
         optim="adamw_torch_fused",
-        gradient_accumulation_steps=max(1, 2 // distribute.get_world_size()),
+        gradient_accumulation_steps=gradient_accumulation_steps,
         per_device_train_batch_size=batch_size,
         per_device_eval_batch_size=eval_batch_size,
         num_train_epochs=number_of_epochs,
         weight_decay=0.05,
-        warmup_ratio=0.1,
-        lr_scheduler_type="cosine",
+        **schedule,
         load_best_model_at_end=True,
         metric_for_best_model="eval_accuracy",
         greater_is_better=True,
@@ -248,9 +329,13 @@ def train_transformer(
         return
 
     try:
-        callbacks: list[TrainerCallback] = [EarlyStoppingCallback(early_stopping_patience=5)]
-        if not fine_tune:
+        callbacks: list[TrainerCallback] = []
+        if fine_tune:
+            callbacks.append(EarlyStoppingCallback(early_stopping_patience=5))
+        else:
+            # No early stopping: accuracy plateaus at the constant learning rate before the decay
             callbacks.append(FreezeCallback(epochs_to_freeze=2))
+            callbacks.append(EmaCallback(resume_from_checkpoint=resume_from_checkpoint))
 
         trainer = HomrTrainer(
             model,

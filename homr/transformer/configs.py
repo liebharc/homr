@@ -10,7 +10,7 @@ root_dir = os.getcwd()
 
 class FilePaths:
     def __init__(self) -> None:
-        model_name = "pytorch_model_617-b37c78a93962ecd3b4d64c17c1e4e9452e695497"
+        model_name = "pytorch_model_682-f954f5807edfd7f274e397a43972e21fa5fb4db7"
         self.encoder_path = os.path.join(
             workspace,
             f"encoder_{model_name}.onnx",
