@@ -38,13 +38,11 @@ from training.omr_datasets.convert_lieder import (
     contains_only_supported_clefs,
     create_musicxml_and_svg_files_from_mxl,
     get_svg_voice_count,
-    git_root,
     is_grandstaff,
     split_into_pages,
 )
 from training.omr_datasets.convert_pdmx import (
     _TARGET_FILES,
-    dataset_root,
     ensure_pdmx_downloaded,
     load_filtered_paths,
 )
@@ -62,11 +60,14 @@ from training.transformer.training_vocabulary import (
     token_lines_to_str,
 )
 
-pdmx_native_root = Path(dataset_root) / "pdmx_native"
-rendered_scores_dir = pdmx_native_root / "rendered_scores"
-augment_debug_dir = pdmx_native_root / "augment_debug"
-flat_dir = pdmx_native_root / "flat"
-index_path = pdmx_native_root / "index.txt"
+script_location = os.path.dirname(os.path.realpath(__file__))
+git_root = Path(script_location).parent.parent.absolute()
+dataset_root = os.path.join(git_root, "datasets")
+pdmx_native_root = os.path.join(dataset_root, "pdmx_native")
+pdmx_native_train_index = os.path.join(pdmx_native_root, "index.txt")
+flat_pdmx_native = os.path.join(pdmx_native_root, "flat")
+rendered_scores = os.path.join(pdmx_native_root, "rendered_scores")
+augment_debug = os.path.join(pdmx_native_root, "augment_debug")
 
 # Weighted toward >=1920px so homr's resize_image (1920px) downscales like real photos/scans,
 # while keeping a share of 1400px pages for softer low-resolution photos.
@@ -480,12 +481,12 @@ def convert_pdmx_native(
     debug: bool = False,
 ) -> None:
     ensure_pdmx_downloaded()
-    rendered_scores_dir.mkdir(parents=True, exist_ok=True)
-    flat_dir.mkdir(parents=True, exist_ok=True)
+    os.makedirs(rendered_scores, exist_ok=True)
+    os.makedirs(flat_pdmx_native, exist_ok=True)
     debug_dir: Path | None = None
     if debug:
-        augment_debug_dir.mkdir(parents=True, exist_ok=True)
-        debug_dir = augment_debug_dir
+        os.makedirs(augment_debug, exist_ok=True)
+        debug_dir = Path(augment_debug)
 
     skip_pieces = set(SKIP_PIECES)
 
@@ -499,10 +500,10 @@ def convert_pdmx_native(
         skip_pieces,
     )
     selected_stems = {path.stem for path in mxl_paths}
-    create_musicxml_and_svg_files_from_mxl(mxl_paths, str(rendered_scores_dir))
+    create_musicxml_and_svg_files_from_mxl(mxl_paths, rendered_scores)
     all_music_xml_files = [
         path
-        for path in sorted(rendered_scores_dir.rglob("*.musicxml"))
+        for path in sorted(Path(rendered_scores).rglob("*.musicxml"))
         if path.stem in selected_stems
     ]
     music_xml_files = _filter_skipped_pieces(all_music_xml_files, skip_pieces)
@@ -512,13 +513,15 @@ def convert_pdmx_native(
 
     all_lines, total_dropped, _ = process_musicxml_files(
         music_xml_files,
-        flat_dir,
+        Path(flat_pdmx_native),
         use_gpu=use_gpu,
         workers=workers,
         debug_dir=debug_dir,
     )
-    index_path.write_text("".join(f"{line}\n" for line in sorted(all_lines)), encoding="utf-8")
-    eprint(f"Wrote {len(all_lines)} staves to {index_path}")
+    Path(pdmx_native_train_index).write_text(
+        "".join(f"{line}\n" for line in sorted(all_lines)), encoding="utf-8"
+    )
+    eprint(f"Wrote {len(all_lines)} staves to {pdmx_native_train_index}")
     if total_dropped:
         eprint("Dropped summary:", dict(total_dropped))
 
