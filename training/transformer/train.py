@@ -112,9 +112,7 @@ def load_and_mix_training_sets(
     eprint(
         "Total number of training files to choose from", sum([len(data) for data in data_sources])
     )
-    return mix_training_sets(
-        data_sources, weights, number_of_files
-    )
+    return mix_training_sets(data_sources, weights, number_of_files)
 
 
 script_location = os.path.dirname(os.path.realpath(__file__))

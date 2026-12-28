@@ -14,7 +14,10 @@ import numpy as np
 import training.omr_datasets.convert_pdmx_native as convert_pdmx_native_mod
 from homr.model import Staff, StaffPoint
 from homr.segmentation.inference_segnet import ExtractResult
-from training.omr_datasets.convert_lieder import _MUSESCORE_RUN_ENV, _kill_tagged_descendants
+from training.omr_datasets.convert_lieder import (
+    _MUSESCORE_RUN_ENV,
+    _kill_tagged_descendants,
+)
 from training.omr_datasets.convert_pdmx_native import (
     RENDER_WIDTHS,
     _match_curved_staff,
