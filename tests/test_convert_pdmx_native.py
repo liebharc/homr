@@ -1,16 +1,22 @@
 import os
 import subprocess
 import sys
+import time
 import unittest
+from collections import Counter
+from multiprocessing.pool import ThreadPool
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 import numpy as np
 
+import training.omr_datasets.convert_pdmx_native as convert_pdmx_native_mod
 from homr.model import Staff, StaffPoint
+from homr.segmentation.inference_segnet import ExtractResult
 from training.omr_datasets.convert_lieder import _MUSESCORE_RUN_ENV, _kill_tagged_descendants
 from training.omr_datasets.convert_pdmx_native import (
     RENDER_WIDTHS,
-    _filter_skipped_pieces,
     _match_curved_staff,
     _render_width_for_page,
     _staff_sample_points,
@@ -80,20 +86,43 @@ class TestConvertPdmxNative(unittest.TestCase):
             self.assertTrue(0.0 <= fx < flat.shape[1])
             self.assertTrue(0.0 <= fy < flat.shape[0])
 
-    def test_filter_skipped_pieces(self) -> None:
-        paths = [
-            Path("rendered_scores/QmKeep1.musicxml"),
-            Path("rendered_scores/QmSkip1.musicxml"),
-            Path("rendered_scores/QmKeep2.mxl"),
+    def test_process_musicxml_files_does_not_drop_pages_when_finish_queue_fills(self) -> None:
+        n_pages = 20
+        fake_tasks: list[tuple[str, str, int, list[dict[str, Any]]]] = [
+            (f"p{i}.svg", f"p{i}", 1400, []) for i in range(n_pages)
         ]
-        self.assertEqual(
-            _filter_skipped_pieces(paths, {"QmSkip1"}),
-            [
-                Path("rendered_scores/QmKeep1.musicxml"),
-                Path("rendered_scores/QmKeep2.mxl"),
-            ],
-        )
-        self.assertEqual(_filter_skipped_pieces(paths, set()), paths)
+        zeros = np.zeros((10, 10), dtype=np.uint8)
+        fake_result = ExtractResult(Path("p"), zeros, zeros, zeros, zeros, zeros, zeros)
+
+        def fake_prepare(job: tuple[Any, Any]) -> tuple[Any, ...]:
+            (_, stem, _, staffs), _ = job
+            return (stem, zeros, (0, 0), (10, 10, 3), None, staffs)
+
+        def fake_finish(job: tuple[Any, ...]) -> tuple[list[str], Counter[str]]:
+            if job[0] == "p0":
+                time.sleep(0.2)
+            return [f"{job[0]}.png,{job[0]}.tokens"], Counter()
+
+        with (
+            mock.patch(
+                "training.omr_datasets.convert_pdmx_native.multiprocessing.Pool",
+                side_effect=lambda processes, maxtasksperchild=None: ThreadPool(processes),
+            ),
+            mock.patch.object(
+                convert_pdmx_native_mod,
+                "_extract_file_pages",
+                return_value=(fake_tasks, Counter()),
+            ),
+            mock.patch.object(convert_pdmx_native_mod, "_prepare_page", side_effect=fake_prepare),
+            mock.patch.object(convert_pdmx_native_mod, "extract_segnet", return_value=fake_result),
+            mock.patch.object(convert_pdmx_native_mod, "_finish_page", side_effect=fake_finish),
+        ):
+            lines, _, total = convert_pdmx_native_mod.process_musicxml_files(
+                [Path("a.musicxml")], Path("out"), use_gpu=False, workers=2
+            )
+
+        self.assertEqual(total, n_pages)
+        self.assertEqual(len(lines), n_pages)
 
     def test_parse_candidate_enforces_max_bars(self) -> None:
         base_row = {

@@ -407,38 +407,60 @@ def process_musicxml_files(
         eprint(f"Extracted {len(page_tasks)} pages from {len(music_xml_files)} files")
 
         task_iter = iter(page_tasks)
+        tasks_exhausted = False
         prep_queue: deque[ApplyResult[PreparedPage | None]] = deque()
         finish_queue: deque[ApplyResult[tuple[list[str], Counter[str]]]] = deque()
         pages_done = 0
 
+        def log_progress() -> None:
+            if pages_done % 10 == 0 or pages_done == len(page_tasks):
+                eprint(f"Processed {pages_done}/{len(page_tasks)} pages ({len(all_lines)} staffs)")
+
         def submit_prep() -> None:
+            nonlocal tasks_exhausted
             while (
-                len(prep_queue) < max_in_flight
+                not tasks_exhausted
+                and len(prep_queue) < max_in_flight
                 and len(prep_queue) + len(finish_queue) < max_in_flight * 2
             ):
                 task = next(task_iter, None)
                 if task is None:
+                    tasks_exhausted = True
                     break
                 prep_queue.append(pool.apply_async(_prepare_page, ((task, debug_dir),)))
 
-        def drain_finished(block: bool = False) -> None:
+        def record_finished(result_handle: ApplyResult[tuple[list[str], Counter[str]]]) -> None:
             nonlocal pages_done
-            while finish_queue and (block or finish_queue[0].ready()):
-                lines, dropped = finish_queue.popleft().get()
-                all_lines.extend(lines)
-                total_dropped.update(dropped)
-                pages_done += 1
-                if pages_done % 10 == 0 or pages_done == len(page_tasks):
-                    eprint(
-                        f"Processed {pages_done}/{len(page_tasks)} pages ({len(all_lines)} staffs)"
-                    )
+            lines, dropped = result_handle.get()
+            all_lines.extend(lines)
+            total_dropped.update(dropped)
+            pages_done += 1
+            log_progress()
+
+        def drain_ready() -> None:
+            remaining: deque[ApplyResult[tuple[list[str], Counter[str]]]] = deque()
+            while finish_queue:
+                item = finish_queue.popleft()
+                if item.ready():
+                    record_finished(item)
+                else:
+                    remaining.append(item)
+            finish_queue.extend(remaining)
 
         submit_prep()
-        while prep_queue:
-            drain_finished()
+        while prep_queue or not tasks_exhausted:
+            drain_ready()
+            submit_prep()
+            if not prep_queue:
+                if finish_queue:
+                    record_finished(finish_queue.popleft())
+                    continue
+                break
             prepared = prep_queue.popleft().get()
             if prepared is None:
                 total_dropped["prepare error"] += 1
+                pages_done += 1
+                log_progress()
                 submit_prep()
                 continue
             stem, pre, crop_tl, cropped_shape, inv_warp, staffs = prepared
@@ -463,15 +485,10 @@ def process_musicxml_files(
             )
             finish_queue.append(pool.apply_async(_finish_page, (finish_job,)))
             submit_prep()
-        drain_finished(block=True)
+        while finish_queue:
+            record_finished(finish_queue.popleft())
 
     return all_lines, total_dropped, len(page_tasks)
-
-
-def _filter_skipped_pieces(paths: list[Path], skip_pieces: set[str]) -> list[Path]:
-    if not skip_pieces:
-        return paths
-    return [path for path in paths if path.stem not in skip_pieces]
 
 
 def convert_pdmx_native(
@@ -488,28 +505,20 @@ def convert_pdmx_native(
         os.makedirs(augment_debug, exist_ok=True)
         debug_dir = Path(augment_debug)
 
-    skip_pieces = set(SKIP_PIECES)
-
     eprint(
         f"Selecting {target_files} complex PDMX files excluding the first {_TARGET_FILES} "
         "used by convert_pdmx.py"
     )
     used_by_pdmx = load_filtered_paths(limit=_TARGET_FILES)
-    mxl_paths = _filter_skipped_pieces(
-        load_complex_pdmx_paths(limit=target_files, exclude=used_by_pdmx),
-        skip_pieces,
-    )
+    excluded_paths = [*used_by_pdmx, *(Path(piece) for piece in SKIP_PIECES)]
+    mxl_paths = load_complex_pdmx_paths(limit=target_files, exclude=excluded_paths)
     selected_stems = {path.stem for path in mxl_paths}
     create_musicxml_and_svg_files_from_mxl(mxl_paths, rendered_scores)
-    all_music_xml_files = [
+    music_xml_files = [
         path
         for path in sorted(Path(rendered_scores).rglob("*.musicxml"))
         if path.stem in selected_stems
     ]
-    music_xml_files = _filter_skipped_pieces(all_music_xml_files, skip_pieces)
-    skipped_count = len(all_music_xml_files) - len(music_xml_files)
-    if skipped_count:
-        eprint(f"Skipping {skipped_count} pieces listed in SKIP_PIECES")
 
     all_lines, total_dropped, _ = process_musicxml_files(
         music_xml_files,
