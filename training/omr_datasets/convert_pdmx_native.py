@@ -83,6 +83,9 @@ SKIP_PIECES: list[str] = [
     "QmT2FPqnpQQLofCCrrbrUH583cEPF3jm7PTsFdZ1woi2ZJ",
     "QmXbGato7DuvJMR8R34erW51fNhfEZxZNcNp68SE1YqLnp",
     "QmeKHXvdJyogDs7yD7EjKtVwke5nMk68U4q49mLHZkMfBj",
+    "QmNhcXK7kNHaHZ5dHP6UDKnNRcYvM2qkktEQxdAXJ2eAwC",
+    "QmeQ2X2pcEWkVgyECnWaa75f5As3dooJjdF3jmffs4DNGY",
+    "QmdQjDfeQcAjR5qA1h4ntneNo1ZCReQwbWP98RKyqNW6Hv",
 ]
 
 PageTask = tuple[str, str, int, list[dict[str, Any]]]
