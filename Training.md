@@ -99,6 +99,16 @@ This validation provides a **more representative indication of overall system pe
 
 Implementation: `rate_validation_result.py`
 
+# Run 685
+
+Commit: 96c6622cd1ce5af559978c7acd3bf5bf917e5da9
+Day: 29 December
+Polish scores: 13.18%
+SMB scores: 12.36%
+SMP scores: 4.50%
+
+20 epochs, different scheduler, averaged weights. Accuracy of run 682 was reached after 12 epochs. Final accuracy after 20 epochs is the same as 50 epochs with run 682.
+
 # Run 682
 
 Commit: f954f5807edfd7f274e397a43972e21fa5fb4db7
@@ -106,6 +116,8 @@ Day: 26 December
 Polish scores: 13.03%
 SMB scores: 12.16%
 SMP scores: 4.23%
+
+Training for 100 epochs.
 
 # Run 647 - discarded
 

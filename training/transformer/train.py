@@ -206,7 +206,7 @@ def train_transformer(
 ) -> None:
     distribute = Distribute()
 
-    number_of_epochs = 20
+    number_of_epochs = 35
     if smoke_test:
         number_of_epochs = 10
     elif fine_tune:
