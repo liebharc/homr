@@ -1,6 +1,6 @@
 # License FAQ
 
-This is not legal advice. homr is a non-commercial volunteer project. If you use it commercially, the legal questions and risks are yours.
+This is not legal advice. homr is a non-commercial volunteer project. If you use it, the legal questions and risks are yours.
 
 ## Important: Do not send emails
 
@@ -22,6 +22,10 @@ Yes, under the [homr app permission](LICENSE_EXCEPTION.md). Your app may keep it
 If you change the code from `homr/` and run it as a network service, you must publish those changes. You don't have to publish the rest of your service.
 
 The permission doesn't cover the training code. Changes to it stay under the AGPL only.
+
+## Can I distribute homr on an app store?
+
+This is on you to decide. We believe that you should be able to comply with both the app store terms and homr terms. Refer to [#272](https://github.com/liebharc/homr/issues/272) for a discussion.
 
 ## Commercial use
 
