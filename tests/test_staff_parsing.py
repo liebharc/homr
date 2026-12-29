@@ -5,6 +5,7 @@ from homr.staff_parsing import _assign_parts, _clean_up_voice, _measure_rests_li
 from homr.system_repair import (
     _common_layout,
     _ensure_same_number_of_staffs,
+    _split_lone_systems,
     _unify_grand_staffs,
 )
 from homr.transformer.vocabulary import EncodedSymbol
@@ -293,6 +294,47 @@ class TestStaffParsing(unittest.TestCase):
         staffs = [MultiStaff([make_staff(2 * i), make_staff(2 * i + 1)], []) for i in range(3)]
         staffs.append(MultiStaff([make_staff(6, is_grandstaff=True)], []))
         self.assertEqual(staffs, _unify_grand_staffs(staffs))
+
+    def test_split_lone_systems_splits_lone_system_on_page_of_single_staffs(self) -> None:
+        # A melody where the staff relation model saw a grand staff and joined the next staff
+        lone = MultiStaff([make_staff(2).merge(make_staff(3)), make_staff(4)], [])
+        staffs = [make_row(0), make_row(1), lone, make_row(5), make_row(6)]
+
+        result = _split_lone_systems(staffs)
+
+        self.assertEqual([[False]] * 7, _layouts(result))
+
+    def test_split_lone_systems_keeps_certain_system(self) -> None:
+        lone = MultiStaff([make_staff(2), make_staff(3)], [], certain=True)
+        staffs = [make_row(0), make_row(1), lone, make_row(4), make_row(5)]
+
+        result = _split_lone_systems(staffs)
+
+        self.assertEqual([[False]] * 2 + [[False, False]] + [[False]] * 2, _layouts(result))
+
+    def test_split_lone_systems_keeps_layout_which_repeats(self) -> None:
+        staffs = [make_row(0), make_row(1), make_grandstaff_row(2), make_row(4)]
+        staffs += [make_grandstaff_row(5), make_row(7)]
+
+        result = _split_lone_systems(staffs)
+
+        self.assertEqual(_layouts(staffs), _layouts(result))
+
+    def test_split_lone_systems_keeps_page_with_few_single_staffs(self) -> None:
+        staffs = [make_row(0), make_grandstaff_row(1)]
+
+        result = _split_lone_systems(staffs)
+
+        self.assertEqual([[False], [True]], _layouts(result))
+
+    def test_split_lone_systems_splits_with_two_single_staffs(self) -> None:
+        # ecf1d39b after preprocessing: single, grand staff with a single staff, single
+        lone = MultiStaff([make_staff(1).merge(make_staff(2)), make_staff(3)], [])
+        staffs = [make_row(0), lone, make_row(4)]
+
+        result = _split_lone_systems(staffs)
+
+        self.assertEqual([[False]] * 5, _layouts(result))
 
     def test_assign_parts_with_hidden_voice(self) -> None:
         # Voice and piano, in the second system the voice is hidden
