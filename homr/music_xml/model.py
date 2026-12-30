@@ -78,7 +78,7 @@ class Clef:
     line: str
     octave_change: int
     time: int = 0  # in divisions, like Note.start
-    after_barline: bool = False  # printed before the barline, applies to the next measure
+    after_barline: bool = False  # printed after the barline which starts its measure
 
 
 @dataclass

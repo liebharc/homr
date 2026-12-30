@@ -33,7 +33,8 @@ git_root = os.path.join(script_location, "..", "..")
 
 label_names = ["rhythms", "positions", "lifts", "pitchs", "articulations", "slurs"]
 
-MAX_ALLOWED_LEDGER_LINES = 5
+# Covers the lowest note of a piano (A0) in the bass clef
+MAX_ALLOWED_LEDGER_LINES = 6
 
 
 class DataLoader:
@@ -135,8 +136,8 @@ class DataLoader:
 
 def _filter_valid_samples(samples: list[str]) -> list[str]:
     # Filter out samples whose notes require more than the allowed number of ledger lines.
-    # MuseScore in these cases might decide to change the clef and then we get a mismatch
-    # between what is visible on the image and the ground truth
+    # Many ledger lines can mean that the clef on the image isn't the one in the ground truth.
+    # The conversion checks this only for images from MuseScore, see notehead_check.py
     valid_samples: list[str] = []
     filter_count = 0
     too_long_count = 0

@@ -20,6 +20,7 @@ from homr.circle_of_fifths import strip_naturals
 from homr.simple_logging import eprint
 from homr.transformer.vocabulary import EncodedSymbol
 from training.omr_datasets.music_xml_parser import Measure
+from training.omr_datasets.notehead_check import clefs_before_last_note, notes_match
 from training.transformer.image_utils import crop_info_path
 
 # Share of the parts rendered by Verovio
@@ -64,12 +65,54 @@ class VerovioStaff:
 
 
 @dataclass
+class DrawnSymbols:
+    """What Verovio drew on a staff, in its own units."""
+
+    lines: tuple[float, float]  # top and bottom
+    noteheads: list[float] = field(default_factory=list)
+    clefs: list[tuple[float, float]] = field(default_factory=list)  # (x, y)
+    last_note: float = float("-inf")  # or rest
+
+    def add(self, staff: ET.Element) -> None:
+        for group in staff.iter(_SVG + "g"):
+            name = _class(group)
+            position = _position_of(group)
+            if position is None:
+                continue
+            if name == "clef":
+                self.clefs.append(position)
+            elif name in ("notehead", "rest", "mRest"):
+                self.last_note = max(self.last_note, position[0])
+                if name == "notehead":
+                    self.noteheads.append(position[1])
+
+    def clefs_before_last_note(self) -> list[int]:
+        top, bottom = self.lines
+        step = (bottom - top) / 8
+        return [
+            round(((top + bottom) / 2 - y) / step)
+            for x, y in sorted(self.clefs)
+            if x < self.last_note
+        ]
+
+
+def shows_tokens(staves: list[DrawnSymbols], tokens: list[EncodedSymbol]) -> bool:
+    """Whether the notes and clefs of the tokens are the ones on the staff or grand staff."""
+    noteheads = [y for staff in staves for y in staff.noteheads]
+    return notes_match(tokens, [staff.lines for staff in staves], noteheads) and all(
+        staff.clefs_before_last_note() == clefs_before_last_note(tokens, is_lower=index > 0)
+        for index, staff in enumerate(staves)
+    )
+
+
+@dataclass
 class VerovioSystem:
     page: int
     bars: int
     staffs: list[VerovioStaff]
     # Staves (counted over all parts) with a clef which Verovio draws in the wrong place
     misplaced_clefs: set[int] = field(default_factory=set)
+    drawn: list[DrawnSymbols] = field(default_factory=list)
 
 
 def _random_for(name: str) -> random.Random:
@@ -136,16 +179,19 @@ def fill_voices(root: ET.Element) -> None:
 
 
 def clef_changes_within_measures(root: ET.Element) -> dict[tuple[int, int], int]:
-    """Number of clef changes after the start of a measure, by (measure, staff over all parts)."""
+    """Number of clef changes between the notes of a measure, by (measure, staff over all parts)."""
     result: dict[tuple[int, int], int] = {}
     staff_offset = 0
     for part in root.findall("part"):
         staves = 1
         for index, measure in enumerate(part.findall("measure")):
             cursor = 0
+            notes: list[tuple[int, int]] = []  # (staff, start)
+            clefs: list[tuple[int, int]] = []
             for element in measure:
                 if element.tag == "note":
                     if element.find("chord") is None and element.find("grace") is None:
+                        notes.append((int(element.findtext("staff") or 1), cursor))
                         cursor += _duration(element)
                 elif element.tag == "backup":
                     cursor -= _duration(element)
@@ -153,20 +199,27 @@ def clef_changes_within_measures(root: ET.Element) -> dict[tuple[int, int], int]
                     cursor += _duration(element)
                 elif element.tag == "attributes":
                     staves = int(element.findtext("staves") or staves)
-                    if cursor <= 0:
-                        continue
                     for clef in element.findall("clef"):
-                        key = (index, staff_offset + int(clef.get("number", "1")) - 1)
-                        result[key] = result.get(key, 0) + 1
+                        clefs.append((int(clef.get("number", "1")), cursor))
+            for staff, time in clefs:
+                starts = [start for note_staff, start in notes if note_staff == staff]
+                if starts and min(starts) < time <= max(starts):
+                    key = (index, staff_offset + staff - 1)
+                    result[key] = result.get(key, 0) + 1
         staff_offset += staves
     return result
 
 
-def _x_of(group: ET.Element) -> float | None:
+def _position_of(group: ET.Element) -> tuple[float, float] | None:
     for use in group.iter(_SVG + "use"):
-        match = re.search(r"translate\(([\d.-]+)", use.get("transform", ""))
-        return float(match.group(1)) if match else None
+        match = re.search(r"translate\(([\d.-]+), ([\d.-]+)", use.get("transform", ""))
+        return (float(match.group(1)), float(match.group(2))) if match else None
     return None
+
+
+def _x_of(group: ET.Element) -> float | None:
+    position = _position_of(group)
+    return position[0] if position else None
 
 
 def _class(element: ET.Element) -> str:
@@ -207,7 +260,7 @@ def _staff_lines(staff: ET.Element) -> tuple[float, float, float, float]:
     return min(xs), max(xs), min(ys), max(ys)
 
 
-def _misplaced_clefs(staff: ET.Element) -> int:
+def _clefs_between_notes(staff: ET.Element) -> int:
     """Clefs which Verovio draws between the notes of a staff in a measure."""
     notes = [
         x
@@ -250,10 +303,12 @@ def parse_page(
         measures = [g for g in system if _class(g) == "measure"]
         staffs: dict[int, VerovioStaff] = {}
         misplaced: set[int] = set()
+        drawn: dict[int, DrawnSymbols] = {}
         for measure in measures:
             staff_groups = [g for g in measure if _class(g) == "staff"]
             for n, staff in enumerate(staff_groups):
                 left, right, top, bottom = _staff_lines(staff)
+                drawn.setdefault(n, DrawnSymbols((top, bottom))).add(staff)
                 x0, y0 = to_px(left, top)
                 x1, y1 = to_px(right, bottom)
                 content_top, content_bottom = y0, y1
@@ -262,12 +317,19 @@ def parse_page(
                     content_bottom = max(content_bottom, to_px(bx, by + bh)[1])
                 box = VerovioStaff(x0, x1, y0, y1, content_top, content_bottom, (y1 - y0) / 4)
                 staffs[n] = staffs[n].merge(box) if n in staffs else box
-                if _misplaced_clefs(staff) > clef_changes.get((measure_index, n), 0):
+                # More: drawn too early. Fewer: drawn at the end of the measure, too late.
+                if _clefs_between_notes(staff) != clef_changes.get((measure_index, n), 0):
                     misplaced.add(n)
             _add_dynamics(measure, staffs, to_px)
             measure_index += 1
         systems.append(
-            VerovioSystem(page, len(measures), [staffs[n] for n in sorted(staffs)], misplaced)
+            VerovioSystem(
+                page,
+                len(measures),
+                [staffs[n] for n in sorted(staffs)],
+                misplaced,
+                [drawn[n] for n in sorted(drawn)],
+            )
         )
     return systems
 
@@ -339,6 +401,16 @@ def has_multi_measure_rests(musicxml_file: str) -> bool:
     return "<multiple-rest" in Path(musicxml_file).read_text(encoding="utf-8")
 
 
+def has_two_clefs_at_once(musicxml_file: str) -> bool:
+    """Whether a staff gets two clefs in one <attributes>, Verovio leaves out the second."""
+    root = ET.parse(musicxml_file).getroot()  # noqa: S314
+    for attributes in root.iter("attributes"):
+        staves = [clef.get("number", "1") for clef in attributes.findall("clef")]
+        if len(staves) != len(set(staves)):
+            return True
+    return False
+
+
 def split_into_staffs(  # noqa: PLR0913
     musicxml_file: str,
     voices: list[list[Measure]],
@@ -386,7 +458,11 @@ def split_into_staffs(  # noqa: PLR0913
             symbols = cutter.extract_measures(system.bars)
             if part not in usable or not contains_only_supported_clefs(symbols):
                 continue
-            staves = system.staffs[first_staff[part] : first_staff[part] + staves_per_part[part]]
+            of_part = slice(first_staff[part], first_staff[part] + staves_per_part[part])
+            if not shows_tokens(system.drawn[of_part], symbols):
+                eprint(musicxml_file, "INFO: Skipped a staff, Verovio drew other notes or clefs")
+                continue
+            staves = system.staffs[of_part]
             staff = staves[0]
             for other in staves[1:]:
                 staff = staff.merge(other)

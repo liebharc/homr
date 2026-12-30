@@ -58,6 +58,11 @@ class Measure(list[EncodedSymbol]):
         self.new_page = new_page
 
 
+class AfterBarlineClef(EncodedSymbol):
+    """A clef change printed after the barline. At the start of a line the image shows it in
+    addition to the previous clef, other clef changes replace the previous clef there."""
+
+
 class TokensMeasure:
     """
     MusicXML allows directions such as forward/backwards. For training we need
@@ -109,6 +114,10 @@ class TokensMeasure:
 
     def mark_new_page(self) -> None:
         self.new_page = True
+
+    def start_next_symbol(self) -> None:
+        """The following symbols come after the ones at the same time, not in a chord with them."""
+        self.symbols_at[self.time] += 1
 
     def append_symbol_to_staff(self, staff: int, symbol: EncodedSymbol) -> None:
         if has_rhythm_symbol_a_position(symbol.rhythm):
@@ -310,20 +319,6 @@ class PartTokenizer:
         self.measures: list[Measure] = []
         self.tuplets = TupletState()
         self.divisions = 1
-        # Clefs queued by an after-barline declaration in the previous measure,
-        # not yet eligible to be flushed into the current one.
-        self.queued_clefs: dict[int, EncodedSymbol] = {}
-        # Queued clefs that became active once the measure they target started;
-        # still cancellable by an explicit clef in that same measure.
-        self.pending_clefs: dict[int, EncodedSymbol] = {}
-
-    @property
-    def measure(self) -> TokensMeasure:
-        """The measure to add symbols to, with the clefs which were queued for it."""
-        for staff, symbol in self.pending_clefs.items():
-            self.current.append_symbol_to_staff(staff, symbol)
-        self.pending_clefs = {}
-        return self.current
 
     def tokenize(self, part: m.Part) -> list[Measure]:
         measures_to_skip = 0
@@ -356,7 +351,7 @@ class PartTokenizer:
             elif isinstance(item, m.Clef):
                 self.clefs(items)  # type: ignore[arg-type]
             elif isinstance(item, m.Key):
-                self.measure.append_symbol(EncodedSymbol(f"keySignature_{item.fifths}"))
+                self.current.append_symbol(EncodedSymbol(f"keySignature_{item.fifths}"))
             elif isinstance(item, m.Time):
                 beat_type = item.beat_type
                 if (
@@ -364,12 +359,12 @@ class PartTokenizer:
                     or int(beat_type) not in VALID_TIME_SIGNATURE_DENOMINATORS
                 ):
                     raise ValueError(f"Unsupported time signature denominator: {beat_type}")
-                self.measure.append_symbol(EncodedSymbol(f"timeSignature/{beat_type}"))
+                self.current.append_symbol(EncodedSymbol(f"timeSignature/{beat_type}"))
             elif isinstance(item, m.MultipleRest):
                 multiple_rest = item.measures
                 # All multirests share one token, the digit reader reads the number
                 if item.measures > 1:
-                    self.measure.append_symbol(
+                    self.current.append_symbol(
                         EncodedSymbol(MULTIREST, empty, empty, empty, empty, "upper")
                     )
             elif isinstance(item, m.Barline):
@@ -379,11 +374,9 @@ class PartTokenizer:
             elif isinstance(item, m.OctaveShift):
                 self.octave_shift(item)
             elif isinstance(item, m.NewPage):
-                self.measure.mark_new_page()
+                self.current.mark_new_page()
         self.measures.append(self.current.complete_measure())
         self.current = TokensMeasure(self.current.end_octaves())
-        self.pending_clefs.update(self.queued_clefs)
-        self.queued_clefs = {}
         self.tuplets = TupletState()
         return multiple_rest
 
@@ -414,7 +407,7 @@ class PartTokenizer:
             symbol = EncodedSymbol(
                 f"note_{rhythm}", pitch, _lift(note), articulation, _add_beam(slur, note)
             )
-        self.measure.append_note(note.staff - 1, note.voice, note.is_chord, note.is_hidden, symbol)
+        self.current.append_note(note.staff - 1, note.voice, note.is_chord, note.is_hidden, symbol)
 
     def articulation(self, note: m.Note) -> tuple[str, str]:
         if not note.has_notations:
@@ -428,20 +421,18 @@ class PartTokenizer:
         return _join(set(articulations)), _join(slurs)
 
     def clefs(self, clefs: list[m.Clef]) -> None:
-        """The clefs of one <attributes>."""
-        now = [c for c in clefs if not c.after_barline]
-        for clef in clefs:
-            if clef.after_barline:
-                # Printed at the end of this measure, takes effect in the next one
-                self.queued_clefs[clef.staff - 1] = self.clef_symbol(clef)
-        # An explicit clef for a staff in this measure overrides any clef
-        # that was queued for it via after-barline in the previous measure.
-        for clef in now:
-            self.pending_clefs.pop(clef.staff - 1, None)
-        if now:
-            measure = self.measure
-            for clef in now:
-                measure.append_symbol_to_staff(clef.staff - 1, self.clef_symbol(clef))
+        """
+        The clefs of one <attributes>. An after-barline clef changes its own measure. It's
+        printed after another clef of the same <attributes>, not in a chord with it.
+        """
+        before = [c for c in clefs if not c.after_barline]
+        after = [c for c in clefs if c.after_barline]
+        for clef in before:
+            self.current.append_symbol_to_staff(clef.staff - 1, self.clef_symbol(clef))
+        if before and after:
+            self.current.start_next_symbol()
+        for clef in after:
+            self.current.append_symbol_to_staff(clef.staff - 1, self.clef_symbol(clef))
 
     def clef_symbol(self, clef: m.Clef) -> EncodedSymbol:
         name = f"clef_{clef.sign}{clef.line}"
@@ -449,7 +440,8 @@ class PartTokenizer:
             name += {1: "_8va", -1: "_8vb"}.get(clef.octave_change, f"_{clef.octave_change}")
             if name not in OCTAVE_CLEFS:
                 raise ValueError(f"Unsupported octave clef {name}")
-        return EncodedSymbol(name, empty, empty, empty, empty)
+        symbol_type = AfterBarlineClef if clef.after_barline else EncodedSymbol
+        return symbol_type(name, empty, empty, empty, empty)
 
     def barline(self, barline: m.Barline) -> None:
         children = {type(c): c for c in reversed(barline.children)}  # the first of each kind
@@ -459,9 +451,9 @@ class PartTokenizer:
             # A barline without style or repeat is added with every measure
             token = mapping.read_bar_style(style.style if isinstance(style, m.BarStyle) else "")
         if token is not None:
-            self.measure.append_symbol(EncodedSymbol(token))
+            self.current.append_symbol(EncodedSymbol(token))
         if isinstance(ending, m.Ending) and ending.type in mapping.ENDINGS_READ:
-            self.measure.append_symbol(EncodedSymbol(mapping.ENDINGS_READ[ending.type]))
+            self.current.append_symbol(EncodedSymbol(mapping.ENDINGS_READ[ending.type]))
 
     def dynamics(self, dynamics: m.Dynamics) -> None:
         texts = [(text or "").strip() for tag, text in dynamics.marks if tag == "other-dynamics"]
@@ -475,7 +467,7 @@ class PartTokenizer:
                 name = "dynamic_empty"
             else:
                 continue
-            measure = self.measure
+            measure = self.current
             symbol = EncodedSymbol(name, empty, empty, modifier_symbol, empty)
             symbol.position = measure._get_staff_position(dynamics.staff - 1)
             measure.append_symbol_to_staff(dynamics.staff - 1, symbol)
@@ -493,7 +485,7 @@ class PartTokenizer:
         else:
             return
         symbol = EncodedSymbol(name, empty, empty, empty, empty)
-        self.measure.append_symbol_to_staff(shift.staff - 1, symbol)
+        self.current.append_symbol_to_staff(shift.staff - 1, symbol)
 
 
 def _batches(items: list[m.Item]) -> Iterator[list[m.Item]]:

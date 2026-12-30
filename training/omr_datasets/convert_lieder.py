@@ -30,13 +30,16 @@ from training.omr_datasets.musescore_svg import (
     get_position_from_multiple_svg_files,
 )
 from training.omr_datasets.music_xml_parser import (
+    AfterBarlineClef,
     Measure,
     music_xml_file_to_tokens,
     normalize_barlines_and_repeats,
 )
+from training.omr_datasets.notehead_check import Noteheads
 from training.omr_datasets.verovio_staffs import (
     choose_parts,
     has_multi_measure_rests,
+    has_two_clefs_at_once,
     split_into_staffs,
 )
 from training.transformer.image_utils import crop_info_path
@@ -496,8 +499,12 @@ class MeasureCutter:
             is_first_measure = i == 0
             first_measure_before_any_non_key_or_clef = is_first_measure
             measure_result: list[EncodedSymbol] = []
-            for symbol in selected_measure:
-                if "clef" in symbol.rhythm:
+            for index, symbol in enumerate(selected_measure):
+                if isinstance(symbol, AfterBarlineClef):
+                    # The line starts with the previous clef and shows this one as well
+                    self.clefs[self._position_to_staff_no(symbol)] = symbol
+                    measure_result.append(symbol)
+                elif "clef" in symbol.rhythm:
                     self.clefs[self._position_to_staff_no(symbol)] = symbol
                     if not first_measure_before_any_non_key_or_clef:
                         measure_result.append(symbol)
@@ -510,7 +517,11 @@ class MeasureCutter:
                     else:
                         key = symbol
                 elif "chord" in symbol.rhythm:
-                    if not first_measure_before_any_non_key_or_clef:
+                    joins_after_barline_clefs = all(
+                        isinstance(s, AfterBarlineClef)
+                        for s in (selected_measure[index - 1], selected_measure[index + 1])
+                    )
+                    if not first_measure_before_any_non_key_or_clef or joins_after_barline_clefs:
                         measure_result.append(symbol)
                 elif "timeSignature" in symbol.rhythm:
                     self.time = symbol
@@ -624,6 +635,7 @@ def _split_file_into_staffs(  # noqa: PLR0913
         )
         pil_img = Image.open(png_file).convert("L")
         image = np.array(pil_img)
+    noteheads = Noteheads(svg_file.filename)
     # alternate through voices
     staffs: list[SvgStaff] = sorted(svg_file.staffs.copy(), key=lambda x: x.y)
     current_voice = 0
@@ -673,6 +685,12 @@ def _split_file_into_staffs(  # noqa: PLR0913
 
         if contains_only_supported_clefs(selected_measures):
             selected_measures = strip_naturals(selected_measures)
+            if not noteheads.match(
+                selected_measures, total_staff_area.line_top, total_staff_area.line_bottom
+            ):
+                eprint(staff_image_file_name, "INFO: Skipped, the image shows other notes")
+                current_voice = (current_voice + 1) % number_of_voices
+                continue
             result.append(_write_tokens(staff_image_file_name, token_file_name, selected_measures))
         current_voice = (current_voice + 1) % number_of_voices
 
@@ -699,7 +717,9 @@ def _verovio_staffs(
     """The parts which Verovio renders and their index lines, see verovio_staffs.py."""
     staves_per_part = [get_svg_voice_count(voice) for voice in voices]
     parts = choose_parts(file.stem, staves_per_part)
-    if not parts or not voices or has_multi_measure_rests(str(file)):
+    if not parts or not voices:
+        return set(), []
+    if has_multi_measure_rests(str(file)) or has_two_clefs_at_once(str(file)):
         return set(), []
     try:
         staffs = split_into_staffs(
@@ -721,7 +741,8 @@ def _leading_clefs(measure: Measure) -> list[EncodedSymbol]:
     for symbol in measure:
         if symbol.rhythm.startswith(("note", "rest")):
             break
-        if symbol.rhythm.startswith("clef"):
+        # An after-barline clef is a second clef on a staff, not a second staff
+        if symbol.rhythm.startswith("clef") and not isinstance(symbol, AfterBarlineClef):
             clefs.append(symbol)
     return clefs
 

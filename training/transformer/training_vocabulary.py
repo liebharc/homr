@@ -9,12 +9,10 @@ from homr.transformer.vocabulary import (
     BEAMS,
     EncodedSymbol,
     Vocabulary,
-    empty,
     has_rhythm_symbol_a_position,
     is_beamable,
     is_lower_position,
     is_upper_or_has_no_position,
-    nonote,
     sort_token_chords,
 )
 
@@ -195,12 +193,16 @@ def _clef_anchor(clef: str) -> int | None:
     return _pitch_to_diatonic(CLEF_ANCHORS[clef])
 
 
-def max_ledger_lines(tokens: list[EncodedSymbol]) -> int:
+def staff_offsets(tokens: list[EncodedSymbol]) -> list[tuple[bool, int]]:
+    """
+    Where each note is drawn: whether it's on the lower staff, and its diatonic steps
+    above the middle line of that staff, given the clefs.
+    """
     anchors = {
         "upper": _clef_anchor("clef_G2"),
         "lower": _clef_anchor("clef_F4"),
     }
-    max_ledger_lines = 0
+    result = []
     for symbol in tokens:
         position_type = symbol.position.removesuffix(
             "2"
@@ -219,9 +221,6 @@ def max_ledger_lines(tokens: list[EncodedSymbol]) -> int:
         if not symbol.rhythm.startswith("note"):
             continue
 
-        if symbol.pitch in (nonote, empty):
-            continue
-
         absolute_val = _pitch_to_diatonic(symbol.pitch)
         if absolute_val is None:
             continue
@@ -229,11 +228,23 @@ def max_ledger_lines(tokens: list[EncodedSymbol]) -> int:
         anchor = anchors.get(position_type, anchors["upper"])
         if anchor is None:
             raise ValueError("Failed to get anchor")
-        offset = absolute_val - anchor
-        ledger_lines = max(0, (abs(offset) - 4 + 1) // 2)
-        max_ledger_lines = max(max_ledger_lines, ledger_lines)
+        result.append((position_type == "lower", absolute_val - anchor))
+    return result
 
-    return max_ledger_lines
+
+def clef_offset(clef: str) -> int:
+    """The line a clef is drawn on, in diatonic steps above the middle line of the staff."""
+    pitch_of_line = {"G": "G4", "F": "F3", "C": "C4"}[clef.removeprefix("clef_")[0]]
+    line, anchor = _pitch_to_diatonic(pitch_of_line), _clef_anchor(clef)
+    if line is None or anchor is None:
+        raise ValueError("Failed to get the line of " + clef)
+    return line - anchor
+
+
+def max_ledger_lines(tokens: list[EncodedSymbol]) -> int:
+    # The outer staff lines are 4 steps from the middle line, every second step after them
+    # is a ledger line. A note in the space beyond a ledger line doesn't need another one.
+    return max((max(0, (abs(offset) - 4) // 2) for _, offset in staff_offsets(tokens)), default=0)
 
 
 def read_token_lines(lines: list[str]) -> list[EncodedSymbol]:
