@@ -109,6 +109,15 @@ class TokensMeasure:
     def _symbol_position(self) -> int:
         return self.time * self._SLOTS + self.symbols_at[self.time]
 
+    def _dynamic_position(self) -> int:
+        return self.time * self._SLOTS + self._SLOTS - 5
+
+    def _octave_shift_position(self) -> int:
+        return self.time * self._SLOTS + self._SLOTS - 4
+
+    def _grace_position(self) -> int:
+        return self.time * self._SLOTS + self._SLOTS - 3
+
     def _note_position(self) -> int:
         return self.time * self._SLOTS + self._SLOTS - 2
 
@@ -126,14 +135,20 @@ class TokensMeasure:
             raise ValueError("Call append_note for notes")
         staff_no = 1 if staff > 0 else 0  # the same as _get_staff_no
         if symbol.rhythm.startswith("clef"):
+            position = self._symbol_position()
             self.octave_events.append(
-                (self._symbol_position(), (staff_no, "clef"), octaves_of_clef(symbol.rhythm))
+                (position, (staff_no, "clef"), octaves_of_clef(symbol.rhythm))
             )
+        elif symbol.rhythm.startswith("dynamic"):
+            position = self._dynamic_position()
         elif symbol.rhythm.startswith("octaveShift"):
+            position = self._octave_shift_position()
             self.octave_events.append(
-                (self._symbol_position(), (staff_no, "shift"), octaves_of_shift(symbol.rhythm))
+                (position, (staff_no, "shift"), octaves_of_shift(symbol.rhythm))
             )
-        self.symbols.append(EncodedSymbolWithPos(self._symbol_position(), symbol, True))
+        else:
+            position = self._symbol_position()
+        self.symbols.append(EncodedSymbolWithPos(position, symbol, True))
 
     def _octaves_at(self, position: float) -> dict[tuple[int, str], int]:
         """
@@ -189,8 +204,7 @@ class TokensMeasure:
         if not invisible:
             self.symbols.append(
                 EncodedSymbolWithPos(
-                    # Grace notes share their group with the symbols at their time
-                    self._symbol_position() if is_grace else self._note_position(),
+                    self._grace_position() if is_grace else self._note_position(),
                     symbol,
                     insert_before=is_grace,
                     grace_index=grace_index,
