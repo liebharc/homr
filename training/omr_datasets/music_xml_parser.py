@@ -289,7 +289,15 @@ class TupletState:
         return float(actual) / float(normal)
 
 
+def _drawn_measure_rest(duration: int, divisions: int) -> str:
+    """
+    A whole-bar rest is drawn as a whole rest in any meter, from 4/2 on as a double whole one.
+    """
+    return "rest_0" if divisions > 0 and duration / divisions >= 8 else "rest_1"
+
+
 def _measure_rest_rhythm(duration: int, divisions: int) -> str:
+    """The length of a whole-bar rest, the references of the benchmarks have it."""
     if divisions <= 0:
         return "rest_1"
     quarters = duration / divisions
@@ -319,8 +327,10 @@ class PartTokenizer:
         self.measures: list[Measure] = []
         self.tuplets = TupletState()
         self.divisions = 1
+        self.is_percussion = False
 
     def tokenize(self, part: m.Part) -> list[Measure]:
+        self.is_percussion = any(n.is_unpitched for ms in part.measures for n in ms.notes())
         measures_to_skip = 0
         for measure in part.measures:
             if measures_to_skip > 0:
@@ -400,7 +410,8 @@ class PartTokenizer:
         grace = "G" if note.is_grace else ""
         rhythm = f"{value}{grace}{'.' * min(note.dots, 2)}"
         if note.pitch is None and note.is_measure_rest:
-            rhythm = _measure_rest_rhythm(duration, self.divisions)
+            read_rhythm = _measure_rest_rhythm if self.sounding_pitch else _drawn_measure_rest
+            rhythm = read_rhythm(duration, self.divisions)
             symbol = EncodedSymbol(rhythm, empty, empty, articulation, empty)
         elif note.pitch is None:
             symbol = EncodedSymbol(f"rest_{rhythm}", empty, empty, articulation, slur)
@@ -417,9 +428,11 @@ class PartTokenizer:
         slurs = ["slur" + t.capitalize() for t in note.tied]
         slurs += ["slur" + s.type.capitalize() for s in note.slurs]
         articulations = list(note.direct)
-        for tag in [*note.articulations, *(o[0] for o in note.ornaments)]:
-            if token := mapping.read_articulation(tag):
-                articulations.append(token)
+        marks = [mapping.read_articulation(tag) for tag in note.articulations]
+        marks += [_read_ornament(tag, attributes) for tag, attributes, _ in note.ornaments]
+        if self.sounding_pitch:
+            marks = [mapping.BENCHMARK_ALIASES.get(mark, mark) for mark in marks]
+        articulations += [mark for mark in marks if mark]
         return _join(set(articulations)), _join(slurs)
 
     def clefs(self, clefs: list[m.Clef]) -> None:
@@ -438,7 +451,10 @@ class PartTokenizer:
 
     def clef_symbol(self, clef: m.Clef) -> EncodedSymbol:
         name = f"clef_{clef.sign}{clef.line}"
-        if clef.octave_change != 0 and not self.sounding_pitch:
+        if self.is_percussion and not self.sounding_pitch:
+            # Some drum parts have a normal clef, but the tokens can't hold their notes
+            name = "clef_percussion"
+        elif clef.octave_change != 0 and not self.sounding_pitch:
             name += {1: "_8va", -1: "_8vb"}.get(clef.octave_change, f"_{clef.octave_change}")
             if name not in OCTAVE_CLEFS:
                 raise ValueError(f"Unsupported octave clef {name}")
@@ -488,6 +504,13 @@ class PartTokenizer:
             return
         symbol = EncodedSymbol(name, empty, empty, empty, empty)
         self.current.append_symbol_to_staff(shift.staff - 1, symbol)
+
+
+def _read_ornament(tag: str, attributes: dict[str, str]) -> str:
+    if tag == "tremolo":
+        sides = {"start": "tremoloStart", "stop": "tremoloStop"}
+        return sides.get(attributes.get("type", ""), "tremolo")
+    return mapping.read_articulation(tag)
 
 
 def _batches(items: list[m.Item]) -> Iterator[list[m.Item]]:

@@ -223,6 +223,14 @@ class PartBuilder:
                 octaves = octaves_of_clef(clef.rhythm)
                 staff = get_staff(clef)
                 clef_item = m.Clef(staff, sign_and_line[0], sign_and_line[1], octaves, self.time)
+                # Of two clefs at one time only the last counts, Verovio would use the first
+                self.measure.items = [
+                    item
+                    for item in self.measure.items
+                    if not (
+                        isinstance(item, m.Clef) and (item.staff, item.time) == (staff, self.time)
+                    )
+                ]
                 self.measure.items.append(clef_item)
                 self.clef_octaves[staff] = octaves
 
@@ -296,18 +304,17 @@ class PartBuilder:
     def mark_whole_measure_rests(self) -> None:
         """
         A rest which is as long as the measure and alone in its position fills the
-        measure, e.g. rest_2. in 3/4. A whole or double whole rest alone in its
-        staff does so in any meter.
+        measure, e.g. rest_2. in 3/4. A whole or double whole rest does so in any
+        meter.
         """
         length = self.divisions(self.nominator)
         notes = [n for n in self.measure.notes() if not n.is_grace]
         for rest in notes:
             if not rest.is_rest or rest.time_modification is not None:
                 continue
-            on_staff = [n for n in notes if n.staff == rest.staff]
-            in_position = [n for n in on_staff if n.position == rest.position]
-            is_whole = rest.type in ("whole", "breve") and rest.dots == 0 and len(on_staff) == 1
-            if is_whole or (rest.duration == length and len(in_position) == 1):
+            in_position = [n for n in notes if (n.staff, n.position) == (rest.staff, rest.position)]
+            is_whole = rest.type in ("whole", "breve") and rest.dots == 0
+            if len(in_position) == 1 and (is_whole or rest.duration == length):
                 rest.is_measure_rest = True
                 rest.start = 0
                 rest.duration = length
@@ -425,7 +432,7 @@ class PartBuilder:
                     note.direct.append(tag)
                 elif container == "articulations":
                     note.articulations.append(tag)
-                elif articulation == "tremolo":
+                elif tag == "tremolo":
                     note.tremolo = "single"
                 else:
                     note.ornaments.append((tag, {}, None))

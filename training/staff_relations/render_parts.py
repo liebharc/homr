@@ -9,7 +9,6 @@ Usage: poetry run python -m training.staff_relations.render_parts
 
 import argparse
 import json
-import os
 import random
 import re
 import subprocess
@@ -19,6 +18,7 @@ from training.omr_datasets.convert_lieder import (
     _ensure_music_font_style_files,
     _music_font_for_file,
     _music_font_style_file,
+    musescore_env,
 )
 from validation.staff_structure import lieder_directory, musescore
 
@@ -93,7 +93,7 @@ def main() -> None:
     )
     random.Random(args.seed).shuffle(scores)
     _ensure_music_font_style_files()
-    jobs = []
+    jobs_by_style: dict[str, list[dict[str, str]]] = {}
     for score in scores[: args.pieces]:
         musicxml = score.read_text(encoding="utf-8")
         for name, index in parts.items():
@@ -112,31 +112,34 @@ def main() -> None:
             style = _music_font_style_file(_music_font_for_file(str(score)))
             if args.start_bar_line:
                 style = style_with_start_bar_line(style, args.directory)
-            jobs.append({"in": str(source), "out": str(target), "style": style})
-    print(f"Rendering {len(jobs)} parts with MuseScore", flush=True)
-    env = {
-        **os.environ,
-        "QT_QPA_PLATFORM": "offscreen",
-        "QT_QUICK_BACKEND": "software",
-        "MU_QT_QPA_PLATFORM": "offscreen",
-    }
-    for start in range(0, len(jobs), 50):
-        job_file = args.directory / "jobs.json"
-        job_file.write_text(json.dumps(jobs[start : start + 50]))
+            jobs_by_style.setdefault(style, []).append({"in": str(source), "out": str(target)})
+    total = sum(map(len, jobs_by_style.values()))
+    print(f"Rendering {total} parts with MuseScore", flush=True)
+    # MuseScore takes a style only with -S, so each batch has a single one
+    batches = [
+        (style, jobs[start : start + 50])
+        for style, jobs in jobs_by_style.items()
+        for start in range(0, len(jobs), 50)
+    ]
+    job_file = args.directory / "jobs.json"
+    done = 0
+    for number, (style, batch) in enumerate(batches):
+        job_file.write_text(json.dumps(batch))
         try:
             result = subprocess.run(  # noqa: S603
-                [str(musescore), "--force", "-j", str(job_file)],
-                env=env,
+                [str(musescore), "--force", "-S", style, "-j", str(job_file)],
+                env=musescore_env(),
                 capture_output=True,
                 timeout=600,
                 check=False,
             )
             if result.returncode != 0:
-                print(f"MuseScore failed on batch {start}: {result.stderr[-300:]!r}")
+                print(f"MuseScore failed on batch {number}: {result.stderr[-300:]!r}")
         except subprocess.TimeoutExpired:
             # MuseScore sometimes hangs, the batch is lost
-            print(f"MuseScore timed out on batch {start}")
-        print(f"{min(start + 50, len(jobs))} / {len(jobs)}", flush=True)
+            print(f"MuseScore timed out on batch {number}")
+        done += len(batch)
+        print(f"{done} / {total}", flush=True)
     job_file.unlink(missing_ok=True)
 
 

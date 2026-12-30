@@ -9,9 +9,11 @@ Usage: poetry run python -m training.number_recognition.train
 """
 
 import argparse
+import functools
 import glob
 import os
 
+import albumentations as A
 import cv2
 import numpy as np
 import torch
@@ -88,7 +90,13 @@ def targets(label: NDArray) -> NDArray:
     return np.array(result, np.int64)
 
 
-_geometric = image_utils._make_geometric_transforms(allow_occlusions=False)
+@functools.cache
+def _geometric() -> A.Compose:
+    """Made on first use, so in the worker: a copy of one from the main process would give all
+    workers the same distortions."""
+    return image_utils._make_geometric_transforms(allow_occlusions=False)
+
+
 MOSAIC = 8  # contexts per row and column of a mosaic
 
 
@@ -102,7 +110,7 @@ def distort_contexts(contexts: list[NDArray]) -> list[NDArray]:
     """
     images = []
     for context in contexts:
-        image = _geometric(image=cv2.cvtColor(context, cv2.COLOR_GRAY2BGR))["image"]
+        image = _geometric()(image=cv2.cvtColor(context, cv2.COLOR_GRAY2BGR))["image"]
         if np.random.random() < 0.2:  # noqa: PLR2004
             image = image_utils.apply_text_injection(image)
         images.append(image)

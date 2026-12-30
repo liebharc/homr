@@ -12,6 +12,7 @@ from homr.transformer.configs import Config, default_config
 from homr.transformer.vocabulary import Vocabulary
 from homr.type_definitions import NDArray
 from training.transformer.image_utils import (
+    add_white_margin,
     distort_image,
     ndarray_to_tensor,
     pad_to_3_dims,
@@ -20,6 +21,7 @@ from training.transformer.image_utils import (
     read_crop_info,
     read_image_to_ndarray,
 )
+from training.transformer.pieces import is_grandstaff_image, split_by_piece
 from training.transformer.training_vocabulary import (
     DecoderBranches,
     max_ledger_lines,
@@ -124,6 +126,8 @@ class DataLoader:
         crop_info = read_crop_info(sample_filepath)
         if crop_info is not None:
             img = random_staff_crop(img, crop_info)
+        elif is_grandstaff_image(entry["image"]):
+            img = add_white_margin(img)
         img = distort_image(img, allow_occlusions=not self.is_validation)
         img = add_image_into_tr_omr_canvas(img)
 
@@ -166,9 +170,7 @@ def load_dataset(
     validation_cache_dir: str | None = None,
 ) -> dict[str, Any]:
     samples = _filter_valid_samples(samples)
-    val_idx = int(len(samples) * val_split)
-    training_list = samples[val_idx:]
-    validation_list = samples[:val_idx]
+    training_list, validation_list = split_by_piece(samples, val_split)
 
     eprint(
         "Training with "

@@ -9,6 +9,7 @@ from training.omr_datasets.photo_staves import (
     BLUR_LIMIT,
     answers,
     match_staff,
+    same_kind,
     staff_blur,
     targets,
     too_blurry,
@@ -52,7 +53,10 @@ class TestPhotoStaves(unittest.TestCase):
         return str(path)
 
     def test_answers_cut_by_bars(self) -> None:
-        systems = [{"bars": 5, "staffs": [BOX]}, {"bars": 3, "staffs": [BOX]}]
+        systems = [
+            {"bars": 5, "staffs": [BOX], "voltas": []},
+            {"bars": 3, "staffs": [BOX], "voltas": []},
+        ]
         tokens, staves = answers(self.write(one_part(8)), systems)
         self.assertEqual(staves, [1])
         assert tokens is not None  # noqa: S101
@@ -63,17 +67,31 @@ class TestPhotoStaves(unittest.TestCase):
         )  # each staff starts with its clef
 
     def test_answers_that_dont_fill_the_staves_are_none(self) -> None:
-        tokens, _ = answers(self.write(one_part(8)), [{"bars": 4, "staffs": [BOX]}])
+        tokens, _ = answers(self.write(one_part(8)), [{"bars": 4, "staffs": [BOX], "voltas": []}])
         self.assertIsNone(tokens)
+
+    def test_volta_only_on_the_staves_which_show_it(self) -> None:
+        volta = '<barline location="left"><ending number="1" type="start"/></barline>'
+        path = self.write(one_part(4, volta))
+        for voltas in ([], [0]):
+            tokens, _ = answers(path, [{"bars": 4, "staffs": [BOX], "voltas": voltas}])
+            assert tokens is not None  # noqa: S101
+            self.assertEqual("voltaStart" in (tokens[0, 0] or ""), voltas == [0])
 
     def test_unreadable_song_is_skipped_not_raised(self) -> None:
         path = self.write(one_part(4)[:-40])  # cut off: not valid MusicXML
-        self.assertEqual(answers(path, [{"bars": 4, "staffs": [BOX]}]), (None, []))
+        self.assertEqual(answers(path, [{"bars": 4, "staffs": [BOX], "voltas": []}]), (None, []))
 
     def test_a_grand_staff_is_one_target(self) -> None:
         low = [100.0, 300.0, 2100.0, 360.0]
         found = targets([{"bars": 4, "staffs": [BOX, low]}], [2])
         self.assertEqual(found, [((0, 0), [100.0, 200.0, 2100.0, 360.0])])
+
+    def test_one_staff_of_a_grand_staff_does_not_show_its_answer(self) -> None:
+        self.assertTrue(same_kind(is_grandstaff=True, staves=2))
+        self.assertTrue(same_kind(is_grandstaff=False, staves=1))
+        self.assertFalse(same_kind(is_grandstaff=False, staves=2))
+        self.assertFalse(same_kind(is_grandstaff=True, staves=1))
 
     def test_match_staff_needs_both_ends_on_a_drawn_staff(self) -> None:
         drawn = [((0, 0), BOX)]

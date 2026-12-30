@@ -1,4 +1,5 @@
 import re
+from collections import defaultdict
 from enum import Enum
 
 from homr.circle_of_fifths import strip_naturals
@@ -36,7 +37,8 @@ def _merge_barlines(kept: EncodedSymbol, dropped: EncodedSymbol) -> EncodedSymbo
 
 
 class _StaffState:
-    def __init__(self, position: StaffPosition) -> None:
+    def __init__(self, position: StaffPosition, keep_repeated_clefs: bool = False) -> None:
+        self.keep_repeated_clefs = keep_repeated_clefs
         clef_name = "clef_G2" if position is StaffPosition.UPPER else "clef_F4"
         self.clef = EncodedSymbolWithPos(
             -10, EncodedSymbol(clef_name, empty, empty, empty, empty, position.value)
@@ -91,7 +93,8 @@ class _StaffState:
         self.time = EncodedSymbolWithPos(-8, new_time)
 
     def set_clef(self, new_clef: EncodedSymbol) -> None:
-        if self.opening_added and (not self.explicit_clef_seen or new_clef != self.clef.symbol):
+        is_change = not self.explicit_clef_seen or new_clef != self.clef.symbol
+        if self.opening_added and (is_change or self.keep_repeated_clefs):
             self.result.append(EncodedSymbolWithPos(self.line_no, new_clef))
         self.explicit_clef_seen = True
         self.clef = EncodedSymbolWithPos(-10, new_clef)
@@ -104,13 +107,48 @@ class _StaffState:
 
 
 def convert_kern_to_tokens(lines: list[str]) -> list[EncodedSymbol]:
-    staffs, warnings = _convert_into_staffs(lines)
+    """The tokens of a training image: what Verovio draws for the kern file."""
+    staffs, warnings = _convert_into_staffs(lines, keep_repeated_clefs=True)
     if warnings:
         raise ValueError(" ".join(warnings))
     if len(staffs) != 2:
         raise ValueError("Skip scores with only 1 staff")
+    _draw_whole_bar_rests(staffs)
     staffs = list(reversed(staffs))  # reverse to get treble first
     return _post_process(merge_upper_and_lower_staff(staffs))
+
+
+def _draw_whole_bar_rests(staffs: list[list[EncodedSymbolWithPos]]) -> None:
+    """A rest which fills its bar is drawn as a whole rest in any meter, see music_xml_parser."""
+    # By bar and voice, one entry per kern line: the first symbol of the chord
+    bars: dict[int, dict[str, dict[int, EncodedSymbolWithPos]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    for staff in staffs:
+        bar = 0
+        for entry in staff:
+            if entry.rhythm in _BARLINE_RANK:
+                bar += 1
+            elif entry.rhythm.startswith(("note", "rest")) and "G" not in entry.rhythm:
+                bars[bar][entry.symbol.position].setdefault(entry.position, entry)
+    lengths = {
+        bar: {
+            position: sum(e.symbol.get_duration().fraction for e in entries.values())
+            for position, entries in voices.items()
+        }
+        for bar, voices in bars.items()
+    }
+    longest = max((max(voices.values()) for voices in lengths.values()), default=0)
+    for bar, voices in bars.items():
+        bar_length = max(lengths[bar].values())
+        if bar == 0 and bar_length < longest:
+            continue  # A pickup shows the written rest
+        for position, entries in voices.items():
+            rest = next(iter(entries.values()))
+            is_alone = len(entries) == 1 and rest.rhythm.startswith("rest")
+            if is_alone and lengths[bar][position] == bar_length:
+                rest.rhythm = "rest_0" if bar_length >= 2 else "rest_1"  # noqa: PLR2004
+                rest.symbol = EncodedSymbol(rest.rhythm, empty, empty, empty, empty, position)
 
 
 def convert_kern_to_parts(lines: list[str]) -> list[list[EncodedSymbol]]:
@@ -125,7 +163,9 @@ def _post_process(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]:
     return strip_naturals(symbols)
 
 
-def _convert_into_staffs(lines: list[str]) -> tuple[list[list[EncodedSymbolWithPos]], list[str]]:
+def _convert_into_staffs(
+    lines: list[str], keep_repeated_clefs: bool = False
+) -> tuple[list[list[EncodedSymbolWithPos]], list[str]]:
     def _is_exordium(tokens: list[str]) -> bool:
         return all(tok.startswith("**") for tok in tokens)
 
@@ -146,7 +186,9 @@ def _convert_into_staffs(lines: list[str]) -> tuple[list[list[EncodedSymbolWithP
     # so num_of_staffs != 2. Then we cannot tell the StaffPosition and assign one arbitrarily.
     # NED ignores Position, so the assignment does not affect NED correctness.
     staffs = [
-        HumdrumKernConverter(StaffPosition.LOWER if i == 0 else StaffPosition.UPPER)
+        HumdrumKernConverter(
+            StaffPosition.LOWER if i == 0 else StaffPosition.UPPER, keep_repeated_clefs
+        )
         for i in range(num_of_staffs)
     ]
     # Indexed by spine, several spines can point to the same staff (see Split)
@@ -253,7 +295,7 @@ def _fix_final_repeat_start(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]
 
 
 class HumdrumKernConverter:
-    def __init__(self, position: StaffPosition) -> None:
+    def __init__(self, position: StaffPosition, keep_repeated_clefs: bool = False) -> None:
         # Grandstaff definitions: https://link.springer.com/article/10.1007/s10032-023-00432-z#Tab1
         # Beams (L, J) are counted in _beam_state, partial beams (K, k) follow from the durations
         self.ignore_beams = ("L", "J", "K", "k")
@@ -265,7 +307,7 @@ class HumdrumKernConverter:
         # but there is no tie visible
         self.angled_brackets = ("<", ">")
 
-        self.state = _StaffState(position)
+        self.state = _StaffState(position, keep_repeated_clefs)
 
     def _accidental_to_lift(self, accidental: str) -> str:
         return {"-": "b", "--": "bb", "#": "#", "##": "##", "n": "N"}.get(accidental, empty)

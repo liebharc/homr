@@ -12,24 +12,7 @@ from homr.staff_dewarping import warp_image_randomly
 from homr.type_definitions import NDArray
 from training.transformer.augraphy_augment import apply_augraphy
 
-_texture_config: dict = {"dir": None, "paths": None}
 cv2.setNumThreads(0)
-
-
-def _get_texture_paths() -> list[str]:
-    if _texture_config["paths"] is None:
-        d = _texture_config["dir"]
-        if d is None:
-            _texture_config["paths"] = []
-        else:
-            p = Path(d)
-            _texture_config["paths"] = (
-                [str(f) for f in p.iterdir() if f.suffix.lower() in (".jpg", ".jpeg", ".png")]
-                if p.is_dir()
-                else []
-            )
-    paths: list[str] = _texture_config["paths"]
-    return paths
 
 
 _font_cache: dict = {"paths": None}
@@ -142,6 +125,21 @@ def random_staff_crop(image: NDArray, crop_info: dict) -> NDArray:
     return image[max(0, int(y_min)) : min(image.shape[0], int(np.ceil(y_max)))]
 
 
+# The largest shift of warp_image_array_randomly2 plus some for the rotation
+_MARGIN_FOR_DISTORTION = 30
+
+
+def add_white_margin(image: NDArray) -> NDArray:
+    """
+    The grandstaff images end at their outermost notes, distort_image would move those out of
+    the image.
+    """
+    size = _MARGIN_FOR_DISTORTION
+    return cv2.copyMakeBorder(
+        image, size, size, size, size, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+    )
+
+
 def read_image_to_ndarray(path: str) -> NDArray:
     img: NDArray = cv2.imread(path, cv2.IMREAD_COLOR_BGR)  # type: ignore
     if img is None:
@@ -198,26 +196,9 @@ def apply_ink_color_shift(image: NDArray) -> NDArray:
 
 
 def apply_background_augmentation(image: NDArray) -> NDArray:
-    """Paper texture blend, gradient shading, and per-channel color cast."""
+    """Gradient shading and per-channel color cast."""
     h, w = image.shape[:2]
     img_f = image.astype(np.float32)
-
-    luma = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-    ink_mask = (255.0 - luma.astype(np.float32)) / 255.0
-    if image.ndim == 3:
-        ink_mask = ink_mask[:, :, np.newaxis]
-
-    # Paper texture blend (70% when available)
-    textures = _get_texture_paths()
-    if textures and np.random.random() < 0.70:
-        tex_path = str(np.random.choice(textures))
-        tex = cv2.imread(tex_path)
-        if tex is not None:
-            if tex.ndim == 2:
-                tex = cv2.cvtColor(tex, cv2.COLOR_GRAY2BGR)
-            th, tw = tex.shape[:2]
-            tiled = np.tile(tex, (-(-h // th), -(-w // tw), 1))[:h, :w].astype(np.float32)
-            img_f = img_f * ink_mask + tiled * (1.0 - ink_mask)
 
     # Gradient shading: linear + radial, ±10 and ±6 luma units
     xg, yg = _gradient_grids(h, w)
@@ -293,7 +274,8 @@ def _make_geometric_transforms(allow_occlusions: bool) -> A.Compose:
         transforms_list.append(
             A.CoarseDropout(
                 num_holes_range=(2, 8),
-                hole_height_range=(10, 30),
+                # Lower than a notehead: the label still has the notes which are covered
+                hole_height_range=(4, 8),
                 hole_width_range=(20, 60),
                 fill=255,
                 p=0.4,

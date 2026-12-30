@@ -47,8 +47,9 @@ class CamVidModel(pl.LightningModule):
         self.test_step_outputs = []
 
     def forward(self, image):
-        # Normalize image
-        image = (image - self.mean) / self.std
+        # The pixels are 0 to 255, the ImageNet weights expect the normalization of 0 to 1.
+        # Models up to segnet_308 were trained without the division: don't convert those again.
+        image = (image / 255 - self.mean) / self.std
         mask = self.model(image)
         return mask
 
@@ -138,7 +139,9 @@ class CamVidModel(pl.LightningModule):
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=2e-4)
-        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max=50, eta_min=1e-5)
+        # Stepped per batch: one decay over the whole training
+        steps = int(self.trainer.estimated_stepping_batches)
+        scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps, eta_min=1e-5)
         return {
             "optimizer": optimizer,
             "lr_scheduler": {

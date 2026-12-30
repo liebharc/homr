@@ -1,8 +1,11 @@
 import os
 import random
 from abc import abstractmethod
+from collections import OrderedDict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -48,13 +51,57 @@ def process_image(path: str, patch_size: int) -> list[tuple[str, int, int]]:
     return [(path, y, x) for y in range(0, height, patch_size) for x in range(0, width, patch_size)]
 
 
+PAGES_PER_POOL = 8
+
+
+class ShuffledPatches(torch.utils.data.Sampler[list[int]]):
+    """
+    Shuffled batches of patches. Preparing a page is slow, so each loader worker mixes the
+    patches of PAGES_PER_POOL random pages: DataLoader gives batch i to worker i % workers.
+    """
+
+    def __init__(self, patches: list[tuple[str, int, int]], batch_size: int, workers: int) -> None:
+        self.by_page: dict[str, list[int]] = {}
+        for index, (path, _, _) in enumerate(patches):
+            self.by_page.setdefault(path, []).append(index)
+        self.number_of_patches = len(patches)
+        self.batch_size = batch_size
+        self.workers = workers
+
+    def __len__(self) -> int:
+        return self.number_of_patches // self.batch_size
+
+    def __iter__(self) -> Iterator[list[int]]:
+        pages = list(self.by_page.values())
+        random.shuffle(pages)
+        streams = [self._batches(pages[worker :: self.workers]) for worker in range(self.workers)]
+        rest = [index for _, left_over in streams for index in left_over]
+        random.shuffle(rest)
+        for batches in zip_longest(*(batches for batches, _ in streams)):
+            yield from (batch for batch in batches if batch is not None)
+        # Together the left-over patches fill the batches which are missing to __len__
+        for start in range(0, len(rest) - self.batch_size + 1, self.batch_size):
+            yield rest[start : start + self.batch_size]
+
+    def _batches(self, pages: list[list[int]]) -> tuple[list[list[int]], list[int]]:
+        batches = []
+        pending: list[int] = []
+        for start in range(0, len(pages), PAGES_PER_POOL):
+            pool = [index for page in pages[start : start + PAGES_PER_POOL] for index in page]
+            random.shuffle(pool)
+            pending += pool
+            while len(pending) >= self.batch_size:
+                batches.append(pending[: self.batch_size])
+                del pending[: self.batch_size]
+        return batches, pending
+
+
 class SegmentationBaseDataset(BaseDataset[tuple[NDArray, NDArray]]):
     def __init__(self, images: list[str], augmentation: Any | None = None) -> None:
         self.patch_size = 320
         self.ids = []
-        self.last_path = ""
-        self.last_image: NDArray | None = None
-        self.last_mask: NDArray | None = None
+        # The last pages, a worker gets the patches of PAGES_PER_POOL pages mixed
+        self.pages: OrderedDict[str, tuple[NDArray, NDArray]] = OrderedDict()
         eprint("Preparing files...")
         with ThreadPoolExecutor() as executor:
             results = list(executor.map(partial(process_image, patch_size=self.patch_size), images))
@@ -66,9 +113,8 @@ class SegmentationBaseDataset(BaseDataset[tuple[NDArray, NDArray]]):
     def __getitem__(self, i: int) -> tuple[NDArray, NDArray]:
         # Read the image
         path, y, x = self.ids[i]
-        if path == self.last_path and self.last_image is not None and self.last_mask is not None:
-            image = self.last_image
-            mask = self.last_mask
+        if path in self.pages:
+            image, mask = self.pages[path]
         else:
             loaded = cv2.imread(path)
             if loaded is None:
@@ -81,9 +127,9 @@ class SegmentationBaseDataset(BaseDataset[tuple[NDArray, NDArray]]):
             mask = cv2.resize(
                 mask, (int(image.shape[1]), int(image.shape[0])), interpolation=cv2.INTER_NEAREST
             )
-            self.last_path = path
-            self.last_image = image
-            self.last_mask = mask
+            self.pages[path] = (image, mask)
+            if len(self.pages) > PAGES_PER_POOL:
+                self.pages.popitem(last=False)
         image = self._get_patch(image, x, y, 255)
         mask = self._get_patch(mask, x, y, 0)
 
@@ -143,8 +189,10 @@ class D2DenseDataset(SegmentationBaseDataset):
         # Create a blank mask to remap the class values
         mask_remap = np.zeros_like(mask)
 
-        # Remap the mask according to the dynamically created class map
-        for class_value, new_value in sorted(CLASS_CHANNEL_MAP.items()):
+        # Remap the mask according to the dynamically created class map. The staff lines come
+        # first: they are drawn thicker and would cut the stems and bar lines into pieces.
+        classes = sorted(CLASS_CHANNEL_MAP.items(), key=lambda c: (c[0] not in DEF.STAFF, c[0]))
+        for class_value, new_value in classes:
             if class_value in HALF_WHOLE_NOTE:
                 temp_canvas = fill_hole(mask, class_value)
                 mask_remap[temp_canvas == 1] = new_value
@@ -259,6 +307,16 @@ def get_training_augmentation() -> Any:
     return A.Compose(train_transform)
 
 
+def _make_augmentation_in_worker(_worker_id: int) -> None:
+    """
+    A copy of a transform from the main process would give all workers the same distortions,
+    in every epoch again.
+    """
+    info = torch.utils.data.get_worker_info()
+    if info is not None and isinstance(info.dataset, D2DenseDataset):
+        info.dataset.augmentation = get_training_augmentation()
+
+
 def random_split(
     feat_files: list[str], train_val_split: float = 0.1
 ) -> tuple[list[str], list[str]]:
@@ -303,8 +361,17 @@ def train_segnet(visualize: bool = False) -> None:
 
     validation_dataset = D2DenseDataset(val_images, augmentation=None)
 
-    train_loader = DataLoader(train_dataset, batch_size=32, shuffle=False, num_workers=6)
-    validation_loader = DataLoader(validation_dataset, batch_size=32, shuffle=False, num_workers=6)
+    batch_size = 32
+    workers = 6
+    train_loader = DataLoader(
+        train_dataset,
+        batch_sampler=ShuffledPatches(train_dataset.ids, batch_size, workers),
+        num_workers=workers,
+        worker_init_fn=_make_augmentation_in_worker,
+    )
+    validation_loader = DataLoader(
+        validation_dataset, batch_size=batch_size, shuffle=False, num_workers=workers
+    )
 
     model = create_segnet()
 

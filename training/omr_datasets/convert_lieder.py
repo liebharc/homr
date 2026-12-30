@@ -148,7 +148,6 @@ def copy_mxl_files(paths: list[Path], dest: str) -> list[str]:
 def create_formats(
     source_file: str,
     formats: list[str],
-    style_file: str | None = None,
     ending: str = ".mscx",
 ) -> list[dict[str, str]]:
     jobs: list[dict[str, str]] = []
@@ -187,8 +186,6 @@ def create_formats(
             "in": source_file,
             "out": out_name,
         }
-        if style_file is not None:
-            job["style"] = style_file
         jobs.append(job)
     return jobs
 
@@ -316,66 +313,57 @@ def _reset_note_positions(mscx_file: str) -> None:
             f.write(new_content)
 
 
-def _create_musicxml_and_svg_files() -> None:
-    dest = os.path.join(lieder, "rendered_scores")
-    os.makedirs(dest, exist_ok=True)
-    copy_all_mscx_files(os.path.join(lieder, "scores"), dest)
+def musescore_env() -> dict[str, str]:
+    """No need to run the GUI, so MuseScore can use the offscreen backend."""
+    return {
+        **os.environ,
+        "QT_QUICK_BACKEND": "software",
+        "QT_QPA_PLATFORM": "offscreen",
+        "MU_QT_QPA_PLATFORM": "offscreen",
+    }
 
-    mscx_files = list(Path(dest).rglob("*.mscx"))
 
-    MuseScore = os.path.join(dataset_root, "MuseScore")
-
-    _ensure_music_font_style_files()
-
-    all_jobs = []
-
-    for file in mscx_files:
-        _make_staff_visible(str(file))
-        _reset_note_positions(str(file))
-        style_file = _music_font_style_file(_music_font_for_file(str(file)))
-        jobs = create_formats(str(file), ["musicxml", "svg"], style_file)
-        all_jobs.extend(jobs)
-
-    if len(all_jobs) == 0:
-        eprint("All musicxml were already created, going on with the next step")
-        return
-
+def _run_musescore(all_jobs: list[tuple[str, dict[str, str]]]) -> None:
+    """
+    Runs (style file, job) pairs. MuseScore ignores a style inside a job file and takes only
+    one with -S, so each batch has a single style.
+    """
     eprint("Starting with", len(all_jobs), "jobs")
+
+    def run(style_file: str, jobs: list[dict[str, str]]) -> bool:
+        with open("job.json", "w") as f:
+            json.dump(jobs, f)
+        result = subprocess.run(  # noqa: S603
+            [musescore_path, "--force", "-S", style_file, "-j", "job.json"],
+            env=musescore_env(),
+            check=False,
+        )
+        os.remove("job.json")
+        return result.returncode == 0
 
     BATCH_SIZE = 50
     failed_files: list[str] = []
 
-    batches = [all_jobs[i : i + BATCH_SIZE] for i in range(0, len(all_jobs), BATCH_SIZE)]
+    jobs_by_style: dict[str, list[dict[str, str]]] = {}
+    for style_file, job in all_jobs:
+        jobs_by_style.setdefault(style_file, []).append(job)
+    batches = [
+        (style_file, jobs[i : i + BATCH_SIZE])
+        for style_file, jobs in jobs_by_style.items()
+        for i in range(0, len(jobs), BATCH_SIZE)
+    ]
 
-    for batch_idx, batch in enumerate(batches):
+    for batch_idx, (style_file, batch) in enumerate(batches):
         eprint(f"Processing batch {batch_idx + 1}/{len(batches)} ({len(batch)} jobs)")
-
-        with open("job.json", "w") as f:
-            json.dump(batch, f)
-
-        if os.system(MuseScore + " --force -j job.json") == 0:  # noqa: S605
-            os.remove("job.json")
+        if run(style_file, batch):
             continue
-
-        env = os.environ.copy()
-        # No need to run GUI, so we can use offscreen backend
-        env["QT_QUICK_BACKEND"] = "software"
-        env["QT_QPA_PLATFORM"] = "offscreen"
 
         # Batch failed - retry each job individually
         eprint(f"Batch {batch_idx + 1} failed, retrying individually")
-        os.remove("job.json")
-
         for job in batch:
-            with open("job.json", "w") as f:
-                json.dump([job], f)
-
-            if os.system(MuseScore + " --force -j job.json") != 0:  # noqa: S605
+            if not run(style_file, [job]):
                 eprint("Failed:", job["in"])
                 failed_files.append(job["in"])
-
-            if os.path.exists("job.json"):
-                os.remove("job.json")
 
     if failed_files:
         eprint(f"\nMuseScore export finished with {len(failed_files)} failed file(s):")
@@ -383,6 +371,31 @@ def _create_musicxml_and_svg_files() -> None:
             eprint(" ", path)
     else:
         eprint("MuseScore export completed with no failures.")
+
+
+def _create_musicxml_and_svg_files() -> None:
+    dest = os.path.join(lieder, "rendered_scores")
+    os.makedirs(dest, exist_ok=True)
+    copy_all_mscx_files(os.path.join(lieder, "scores"), dest)
+
+    mscx_files = list(Path(dest).rglob("*.mscx"))
+
+    _ensure_music_font_style_files()
+
+    all_jobs: list[tuple[str, dict[str, str]]] = []
+
+    for file in mscx_files:
+        _make_staff_visible(str(file))
+        _reset_note_positions(str(file))
+        style_file = _music_font_style_file(_music_font_for_file(str(file)))
+        jobs = create_formats(str(file), ["musicxml", "svg"])
+        all_jobs.extend((style_file, job) for job in jobs)
+
+    if len(all_jobs) == 0:
+        eprint("All musicxml were already created, going on with the next step")
+        return
+
+    _run_musescore(all_jobs)
 
 
 def create_musicxml_and_svg_files_from_mxl(paths: list[Path], dest: str) -> None:
@@ -394,64 +407,20 @@ def create_musicxml_and_svg_files_from_mxl(paths: list[Path], dest: str) -> None
     if len(paths) != len(mxl_paths):
         eprint(f"Copying unsuccessful: Copied {len(mxl_paths)} files but expected {len(paths)}")
 
-    MuseScore = os.path.join(dataset_root, "MuseScore")
-
     _ensure_music_font_style_files()
 
-    all_jobs = []
+    all_jobs: list[tuple[str, dict[str, str]]] = []
 
     for file in mxl_paths:
         style_file = _music_font_style_file(_music_font_for_file(str(file)))
-        jobs = create_formats(str(file), ["musicxml", "svg"], style_file, ".mxl")
-        all_jobs.extend(jobs)
+        jobs = create_formats(str(file), ["musicxml", "svg"], ".mxl")
+        all_jobs.extend((style_file, job) for job in jobs)
 
     if len(all_jobs) == 0:
         eprint("All musicxml were already created, going on with the next step")
         return
 
-    eprint("Starting with", len(all_jobs), "jobs")
-
-    BATCH_SIZE = 50
-    failed_files: list[str] = []
-
-    batches = [all_jobs[i : i + BATCH_SIZE] for i in range(0, len(all_jobs), BATCH_SIZE)]
-
-    for batch_idx, batch in enumerate(batches):
-        eprint(f"Processing batch {batch_idx + 1}/{len(batches)} ({len(batch)} jobs)")
-
-        with open("job.json", "w") as f:
-            json.dump(batch, f)
-
-        if os.system(MuseScore + " --force -j job.json") == 0:  # noqa: S605
-            os.remove("job.json")
-            continue
-
-        env = os.environ.copy()
-        # No need to run GUI, so we can use offscreen backend
-        env["QT_QUICK_BACKEND"] = "software"
-        env["QT_QPA_PLATFORM"] = "offscreen"
-
-        # Batch failed - retry each job individually
-        eprint(f"Batch {batch_idx + 1} failed, retrying individually")
-        os.remove("job.json")
-
-        for job in batch:
-            with open("job.json", "w") as f:
-                json.dump([job], f)
-
-            if os.system(MuseScore + " --force -j job.json") != 0:  # noqa: S605
-                eprint("Failed:", job["in"])
-                failed_files.append(job["in"])
-
-            if os.path.exists("job.json"):
-                os.remove("job.json")
-
-    if failed_files:
-        eprint(f"\nMuseScore export finished with {len(failed_files)} failed file(s):")
-        for path in failed_files:
-            eprint(" ", path)
-    else:
-        eprint("MuseScore export completed with no failures.")
+    _run_musescore(all_jobs)
 
 
 def write_text_to_file(text: str, path: str) -> None:

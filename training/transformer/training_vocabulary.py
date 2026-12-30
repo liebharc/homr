@@ -12,7 +12,6 @@ from homr.transformer.vocabulary import (
     has_rhythm_symbol_a_position,
     is_beamable,
     is_lower_position,
-    is_upper_or_has_no_position,
     sort_token_chords,
 )
 
@@ -93,8 +92,7 @@ def _single_beam(slurs: set[str]) -> set[str]:
 def _chord_to_str(chord: list[EncodedSymbol]) -> str:
     sorted_chord = sorted(chord, key=_symbol_to_sortable)
     slurs_by_position: dict[str, set[str]] = defaultdict(set)
-    upper_artics = set()
-    lower_artics = set()
+    artics_by_position: dict[str, set[str]] = defaultdict(set)
 
     annotation_resorted: list[EncodedSymbol] = []
     for symbol in sorted_chord:
@@ -109,10 +107,7 @@ def _chord_to_str(chord: list[EncodedSymbol]) -> str:
         artic_stripped, symbol_stripped = symbol.strip_articulations([], remove_all=True)
         slur_stripped, symbol_stripped = symbol_stripped.strip_slurs([], remove_all=True)
         for articulation in artic_stripped:
-            if is_lower_position(symbol.position):
-                lower_artics.add(articulation)
-            else:
-                upper_artics.add(articulation)
+            artics_by_position[symbol.position].add(articulation)
         for slur in slur_stripped:
             slurs_by_position[symbol.position].add(slur)
 
@@ -123,8 +118,6 @@ def _chord_to_str(chord: list[EncodedSymbol]) -> str:
             s.discard(input_item)
         return s
 
-    upper_artics = _remove_item_helper(upper_artics, ".")
-    lower_artics = _remove_item_helper(lower_artics, ".")
     for position, slurs in slurs_by_position.items():
         voice_slurs = _single_beam(_remove_item_helper(slurs, "."))
         in_voice = [idx for idx, s in enumerate(annotation_resorted) if s.position == position]
@@ -139,31 +132,18 @@ def _chord_to_str(chord: list[EncodedSymbol]) -> str:
                 list(voice_slurs)
             )
 
-    if len(upper_artics) > 0:
-        first_upper = next(
+    for position, artics in artics_by_position.items():
+        first = next(
             (
                 idx
                 for idx, s in enumerate(annotation_resorted)
-                if s.rhythm.startswith(("note", "rest")) and is_upper_or_has_no_position(s.position)
+                if s.rhythm.startswith(("note", "rest")) and s.position == position
             ),
             None,
         )
-        if first_upper is not None:
-            annotation_resorted[first_upper] = annotation_resorted[first_upper].add_articulations(
-                list(upper_artics)
-            )
-    if len(lower_artics) > 0:
-        first_lower = next(
-            (
-                idx
-                for idx, s in enumerate(annotation_resorted)
-                if s.rhythm.startswith(("note", "rest")) and is_lower_position(s.position)
-            ),
-            None,
-        )
-        if first_lower is not None:
-            annotation_resorted[first_lower] = annotation_resorted[first_lower].add_articulations(
-                list(lower_artics)
+        if first is not None:
+            annotation_resorted[first] = annotation_resorted[first].add_articulations(
+                list(_remove_item_helper(artics, "."))
             )
     return str.join("&", [str(c) for c in annotation_resorted])
 

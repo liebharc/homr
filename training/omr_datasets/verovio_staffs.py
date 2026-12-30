@@ -331,13 +331,13 @@ def parse_page(
                 [staffs[n] for n in sorted(staffs)],
                 misplaced,
                 [drawn[n] for n in sorted(drawn)],
-                _staves_with_voltas(system, drawn),
+                staves_with_voltas(system, drawn),
             )
         )
     return systems
 
 
-def _staves_with_voltas(system: ET.Element, drawn: dict[int, DrawnSymbols]) -> set[int]:
+def staves_with_voltas(system: ET.Element, drawn: dict[int, DrawnSymbols]) -> set[int]:
     """Verovio draws a volta bracket only above the first staff of the system or of a group."""
     result = set()
     for bracket in (g for g in system.iter(_SVG + "g") if _class(g) == "voltaBracket"):

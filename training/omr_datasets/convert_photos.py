@@ -64,6 +64,8 @@ SONGS_PER_PHOTO = 100
 # saved with every photo's measured look, its finer maps and the reason it was left out: raise it
 # when a change to the measuring makes the old ones wrong, and they are measured again
 LOOK_VERSION = 2
+# made afresh when it changes: how the pages are engraved and what their .page.json holds
+PAGES_VERSION = 2
 WORKERS = min(8, os.cpu_count() or 1)  # making pages, on the CPU
 CUT_WORKERS = 2  # cutting staves: each runs homr's segmentation on the GPU
 SEED = 31
@@ -339,7 +341,12 @@ def make_pages(
     afresh when photos were added or taken away."""
     names = sorted(photos)
     done = pages_dir / "done.json"
-    wanted = {"photos": names, "songs_per_photo": songs_per_photo, "look_version": LOOK_VERSION}
+    wanted = {
+        "photos": names,
+        "songs_per_photo": songs_per_photo,
+        "look_version": LOOK_VERSION,
+        "pages_version": PAGES_VERSION,
+    }
     if done.exists() and json.loads(done.read_text(encoding="utf-8")) == wanted:
         return
     pages_dir.mkdir(parents=True, exist_ok=True)
