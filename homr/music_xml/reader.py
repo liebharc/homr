@@ -123,7 +123,6 @@ class _MeasureReader:
                 _text(clef.find("line")),
                 octave_change,
                 self.time,
-                clef.get("after-barline") == "yes",
             )
             self.measure.items.append(item)
         for key in xml.findall("key"):

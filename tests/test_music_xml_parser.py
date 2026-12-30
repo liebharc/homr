@@ -995,3 +995,85 @@ timeSignature/4 . . . . .
 note_4 C6 _ _ _ upper
 barline . . . . ."""
         self.assertEqual(token_lines_to_str(flat_list), expected)
+
+    def test_after_barline_clef_applies_to_current_measure(self) -> None:
+        """
+        A <clef after-barline="yes"> at the start of a measure (e.g. lc6586980 measure 17
+        or PDMX measure 11) is drawn after that measure's barline and applies to that
+        measure—it must not be deferred into the following measure.
+        """
+        self.maxDiff = None
+        example = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <time><beats>2</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note>
+        <pitch><step>C</step><octave>5</octave></pitch>
+        <duration>2</duration><voice>1</voice><type>half</type><staff>1</staff>
+      </note>
+      <backup><duration>2</duration></backup>
+      <note>
+        <pitch><step>E</step><octave>4</octave></pitch>
+        <duration>2</duration><voice>5</voice><type>half</type><staff>2</staff>
+      </note>
+    </measure>
+    <measure number="2">
+      <note>
+        <pitch><step>G</step><octave>4</octave></pitch>
+        <duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff>
+      </note>
+      <note>
+        <pitch><step>D</step><octave>5</octave></pitch>
+        <duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff>
+      </note>
+      <backup><duration>2</duration></backup>
+      <attributes>
+        <clef number="2" after-barline="yes"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note>
+        <pitch><step>G</step><octave>2</octave></pitch>
+        <duration>1</duration><voice>5</voice><type>quarter</type><staff>2</staff>
+      </note>
+      <attributes>
+        <clef number="2"><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note>
+        <pitch><step>G</step><octave>4</octave></pitch>
+        <duration>1</duration><voice>5</voice><type>quarter</type><staff>2</staff>
+      </note>
+    </measure>
+    <measure number="3">
+      <note>
+        <pitch><step>C</step><octave>5</octave></pitch>
+        <duration>2</duration><voice>1</voice><type>half</type><staff>1</staff>
+      </note>
+      <backup><duration>2</duration></backup>
+      <note>
+        <pitch><step>E</step><octave>4</octave></pitch>
+        <duration>2</duration><voice>5</voice><type>half</type><staff>2</staff>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+        tokens = music_xml_string_to_tokens(example)
+        flat_list = [x for xxs in tokens for xs in xxs for x in xs]
+        expected = """clef_G2 _ _ _ _ upper&clef_G2 _ _ _ _ lower
+timeSignature/4 . . . . .
+note_2 C5 _ _ _ upper&note_2 E4 _ _ _ lower
+barline . . . . .
+clef_F4 _ _ _ _ lower
+note_4 G4 _ _ _ upper&note_4 G2 _ _ _ lower
+clef_G2 _ _ _ _ lower
+note_4 D5 _ _ _ upper&note_4 G4 _ _ _ lower
+barline . . . . .
+note_2 C5 _ _ _ upper&note_2 E4 _ _ _ lower
+barline . . . . ."""
+        self.assertEqual(token_lines_to_str(flat_list), expected)
