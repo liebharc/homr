@@ -468,6 +468,9 @@ class PartTokenizer:
         modifier = "_".join(t.replace(" ", "") for t in texts).replace(".", "").replace("ù", "u")
         modifier_symbol = f"dynamic_{modifier}" if modifier in DYNAMICS_MODIFIER else empty
         has_normal_tag = any(tag in DYNAMICS for tag, _ in dynamics.marks)
+        # On a grand staff, a dynamic above staff 2 sits between the two staves,
+        # visually identical to one below staff 1.
+        staff = 0 if dynamics.staff == 2 and dynamics.placement == "above" else dynamics.staff - 1
         for tag, _ in dynamics.marks:
             if tag in DYNAMICS:
                 name = f"dynamic_{tag}"
@@ -475,10 +478,8 @@ class PartTokenizer:
                 name = "dynamic_empty"
             else:
                 continue
-            measure = self.measure
             symbol = EncodedSymbol(name, empty, empty, modifier_symbol, empty)
-            symbol.position = measure._get_staff_position(dynamics.staff - 1)
-            measure.append_symbol_to_staff(dynamics.staff - 1, symbol)
+            self.measure.append_symbol_to_staff(staff, symbol)
 
     def octave_shift(self, shift: m.OctaveShift) -> None:
         if self.sounding_pitch:

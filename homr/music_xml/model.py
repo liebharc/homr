@@ -118,6 +118,7 @@ class Dynamics:
     staff: int
     marks: list[tuple[str, str | None]]  # tag and text
     time: int = 0
+    placement: str = ""  # read: "above" or "below" from <direction placement="...">
 
 
 @dataclass
