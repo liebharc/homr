@@ -40,6 +40,7 @@ def merge_upper_and_lower_staff(voices: list[list[EncodedSymbolWithPos]]) -> lis
     for key in sorted(positions):
         result.extend(create_chord_over_two_staffs(positions[key]))
 
+    _move_ending_barline_to_the_end(result)
     if (
         len(result) > 0
         and "barline" not in result[-1].rhythm
@@ -50,6 +51,15 @@ def merge_upper_and_lower_staff(voices: list[list[EncodedSymbolWithPos]]) -> lis
         result.pop()
         result.append(EncodedSymbol("repeatEnd"))
     return result
+
+
+def _move_ending_barline_to_the_end(symbols: list[EncodedSymbol]) -> None:
+    """Octave shifts and dynamics at the end of a measure come before its barline."""
+    index = len(symbols) - 1
+    while index >= 0 and symbols[index].rhythm.startswith(("octaveShift", "dynamic", "chord")):
+        index -= 1
+    if index >= 0 and ("barline" in symbols[index].rhythm or "repeatEnd" in symbols[index].rhythm):
+        symbols.append(symbols.pop(index))
 
 
 def create_chord_over_two_staffs(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]:

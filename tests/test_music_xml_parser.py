@@ -1047,6 +1047,21 @@ note_4 F5 _ _ _ upper
 barline . . . . ."""
         self.assertEqual(token_lines_to_str(flat_list), expected)
 
+    def test_octave_shift_ends_before_the_final_repeat(self) -> None:
+        example = """<score-partwise version="4.0"><part id="P1"><measure number="1">
+      <attributes><divisions>4</divisions><clef><sign>G</sign><line>2</line></clef></attributes>
+      <direction><direction-type><octave-shift type="down" size="8"/></direction-type></direction>
+      <note><pitch><step>D</step><octave>6</octave></pitch>
+        <duration>4</duration><voice>1</voice><type>quarter</type></note>
+      <direction><direction-type><octave-shift type="stop" size="8"/></direction-type></direction>
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure></part></score-partwise>"""
+        measure = music_xml_string_to_tokens(example)[0][0]
+        self.assertEqual(
+            [symbol.rhythm for symbol in measure],
+            ["clef_G2", "octaveShift_8va", "note_4", "octaveShiftStop", "repeatEnd"],
+        )
+
     def test_grand_staff_dynamics_placement(self) -> None:
         """
         On a grand staff, a dynamic on staff 2 with placement="above" is engraved
