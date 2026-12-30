@@ -1,5 +1,6 @@
 import os
 import random
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -13,6 +14,7 @@ from homr.transformer.vocabulary import Vocabulary
 from homr.type_definitions import NDArray
 from training.transformer.image_utils import (
     distort_image,
+    distort_native_image,
     ndarray_to_tensor,
     pad_to_3_dims,
     prepare_for_tensor,
@@ -120,10 +122,15 @@ class DataLoader:
             random.seed(idx)
             np.random.seed(idx)
 
-        crop_info = read_crop_info(sample_filepath)
-        if crop_info is not None:
-            img = random_staff_crop(img, crop_info)
-        img = distort_image(img, allow_occlusions=not self.is_validation)
+        is_native = "pdmx_native" in Path(sample_filepath).parts or ""
+        if is_native:
+            if not self.is_validation:
+                img = distort_native_image(img)
+        else:
+            crop_info = read_crop_info(sample_filepath)
+            if crop_info is not None:
+                img = random_staff_crop(img, crop_info)
+            img = distort_image(img, allow_occlusions=not self.is_validation)
         img = add_image_into_tr_omr_canvas(img)
 
         if self.is_validation:

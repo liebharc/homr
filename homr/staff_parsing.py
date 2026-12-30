@@ -123,13 +123,18 @@ def _calculate_region(staff: Staff, regions: StaffRegions) -> NDArray:
     return np.array([int(x_min), int(y_min), int(x_max), int(y_max)])
 
 
-def prepare_staff_image(
+def _straighten_staff_crop(
     debug: Debug, index: int, staff: Staff, staff_image: NDArray, regions: StaffRegions
-) -> tuple[NDArray, Staff, PointMapping]:
-    """
-    Returns the staff image for the transformer, the staff in the coordinates of that image
-    and a mapping from the coordinates of that image back to the coordinates of the page.
-    """
+) -> tuple[
+    NDArray,
+    Staff,
+    NDArray,
+    StaffDewarping,
+    NDArray,
+    PointMapping,
+    PointMapping,
+    PointMapping,
+]:
     region = _calculate_region(staff, regions)
     image_dimensions = get_tr_omr_canvas_size(
         (int(region[3] - region[1]), int(region[2] - region[0]))
@@ -147,16 +152,51 @@ def prepare_staff_image(
     staff_image, top_left = crop_image_and_return_new_top(staff_image, *region_step1)
     undo_crop1 = undo_crop(*top_left)
     region_step2 = np.array(region) - np.array([*top_left, *top_left])
-    top_left = top_left / scaling_factor
-    staff = _dewarp_staff(staff, None, top_left, scaling_factor)
-    dewarp = dewarp_staff_image(staff_image, staff, index, debug)
+    scaled_staff = _dewarp_staff(staff, None, top_left / scaling_factor, scaling_factor)
+    dewarp = dewarp_staff_image(staff_image, scaled_staff, index, debug)
     staff_image = dewarp.dewarp(staff_image)
-    staff_image, top_left = crop_image_and_return_new_top(staff_image, *region_step2)
-    undo_crop2 = undo_crop(*top_left)
-
+    staff_image, top_left2 = crop_image_and_return_new_top(staff_image, *region_step2)
+    undo_crop2 = undo_crop(*top_left2)
     eprint("Dewarping staff", index, "done")
+    staff_image = remove_black_contours_at_edges_of_image(
+        staff_image, scaled_staff.average_unit_size
+    )
+    return (
+        staff_image,
+        scaled_staff,
+        image_dimensions,
+        dewarp,
+        top_left2,
+        undo_scaling,
+        undo_crop1,
+        undo_crop2,
+    )
 
-    staff_image = remove_black_contours_at_edges_of_image(staff_image, staff.average_unit_size)
+
+def straighten_staff_image(
+    debug: Debug, index: int, staff: Staff, staff_image: NDArray, regions: StaffRegions
+) -> NDArray:
+    """Returns the straightened staff crop before canvas padding (skips symbol coord transform)."""
+    return _straighten_staff_crop(debug, index, staff, staff_image, regions)[0]
+
+
+def prepare_staff_image(
+    debug: Debug, index: int, staff: Staff, staff_image: NDArray, regions: StaffRegions
+) -> tuple[NDArray, Staff, PointMapping]:
+    """
+    Returns the staff image for the transformer, the staff in the coordinates of that image
+    and a mapping from the coordinates of that image back to the coordinates of the page.
+    """
+    (
+        staff_image,
+        staff,
+        image_dimensions,
+        dewarp,
+        top_left,
+        undo_scaling,
+        undo_crop1,
+        undo_crop2,
+    ) = _straighten_staff_crop(debug, index, staff, staff_image, regions)
     before_canvas_shape = staff_image.shape
     staff_image = center_image_on_canvas(staff_image, image_dimensions)
     canvas_content_shape = (int(image_dimensions[1]), int(image_dimensions[0]))

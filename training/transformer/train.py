@@ -23,6 +23,10 @@ from training.omr_datasets.convert_grandstaff import (
 )
 from training.omr_datasets.convert_lieder import convert_lieder, lieder_train_index
 from training.omr_datasets.convert_pdmx import convert_pdmx, pdmx_train_index
+from training.omr_datasets.convert_pdmx_native import (
+    convert_pdmx_native,
+    pdmx_native_train_index,
+)
 from training.omr_datasets.filter_from_index import (
     read_invalid_tokens,
     without_invalid_tokens,
@@ -191,6 +195,9 @@ def _check_datasets_are_present(selected_datasets: list[str], invalid_tokens_fil
         if dataset == pdmx_train_index and not os.path.exists(pdmx_train_index):
             convert_pdmx()
 
+        if dataset == pdmx_native_train_index and not os.path.exists(pdmx_native_train_index):
+            convert_pdmx_native()
+
         if dataset == photos_train_index and not os.path.exists(photos_train_index):
             # imported here: it needs the engraving libraries, which only this converter uses
             from training.omr_datasets.convert_photos import (  # noqa: PLC0415
@@ -227,8 +234,9 @@ def train_transformer(
         grandstaff_train_index,
         pdmx_train_index,
         photos_train_index,
+        pdmx_native_train_index,
     ]
-    dataset_weights = [1.0, 1.0, 1.0, 1.0]
+    dataset_weights = [1.0, 1.0, 1.0, 1.0, 1.0]
     invalid_tokens_file = os.path.join(git_root, checkpoint_folder, "invalid_tokens.txt")
     if distribute.is_rank0():
         _check_datasets_are_present(dataset_index, invalid_tokens_file)
