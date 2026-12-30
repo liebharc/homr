@@ -296,7 +296,8 @@ class PartBuilder:
     def mark_whole_measure_rests(self) -> None:
         """
         A rest which is as long as the measure and alone in its position fills the
-        measure, e.g. rest_2. in 3/4. A whole rest alone in its staff does so in any meter.
+        measure, e.g. rest_2. in 3/4. A whole or double whole rest alone in its
+        staff does so in any meter.
         """
         length = self.divisions(self.nominator)
         notes = [n for n in self.measure.notes() if not n.is_grace]
@@ -305,7 +306,7 @@ class PartBuilder:
                 continue
             on_staff = [n for n in notes if n.staff == rest.staff]
             in_position = [n for n in on_staff if n.position == rest.position]
-            is_whole = rest.type == "whole" and rest.dots == 0 and len(on_staff) == 1
+            is_whole = rest.type in ("whole", "breve") and rest.dots == 0 and len(on_staff) == 1
             if is_whole or (rest.duration == length and len(in_position) == 1):
                 rest.is_measure_rest = True
                 rest.start = 0
@@ -390,7 +391,7 @@ class PartBuilder:
             note.type = mapping.DURATION_NAMES[duration.kern]
         elif duration.fraction.numerator > 0:
             note.duration = max(1, int(duration.fraction * self.division))
-            note.type = mapping.DURATION_NAMES[1 if duration.kern == 0 else duration.kern]
+            note.type = mapping.DURATION_NAMES[duration.kern]
         else:
             note.duration = self.beats
             note.type = mapping.DURATION_NAMES[0]

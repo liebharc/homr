@@ -21,12 +21,12 @@ from homr.simple_logging import eprint
 from homr.transformer.vocabulary import EncodedSymbol
 from training.omr_datasets.music_xml_parser import Measure
 from training.omr_datasets.notehead_check import clefs_before_last_note, notes_match
+from training.omr_datasets.verovio_fonts import FONTS, install_music_fonts
 from training.transformer.image_utils import crop_info_path
 
 # Share of the parts rendered by Verovio
 VEROVIO_SHARE_SINGLE_STAFF = 0.5
 VEROVIO_SHARE_GRAND_STAFF = 0.1
-FONTS = ["Leipzig", "Bravura", "Gootville", "Leland", "Petaluma"]
 # Staff space of 7.5 to 13.5 px on the 1400 px wide page, MuseScore's Lieder and PDMX pages
 # have 7 to 12 px
 SCALES = [25, 30, 35, 40, 45]
@@ -113,6 +113,8 @@ class VerovioSystem:
     # Staves (counted over all parts) with a clef which Verovio draws in the wrong place
     misplaced_clefs: set[int] = field(default_factory=set)
     drawn: list[DrawnSymbols] = field(default_factory=list)
+    # Staves (counted over all parts) with a volta bracket above them
+    voltas: set[int] = field(default_factory=set)
 
 
 def _random_for(name: str) -> random.Random:
@@ -329,9 +331,25 @@ def parse_page(
                 [staffs[n] for n in sorted(staffs)],
                 misplaced,
                 [drawn[n] for n in sorted(drawn)],
+                _staves_with_voltas(system, drawn),
             )
         )
     return systems
+
+
+def _staves_with_voltas(system: ET.Element, drawn: dict[int, DrawnSymbols]) -> set[int]:
+    """Verovio draws a volta bracket only above the first staff of the system or of a group."""
+    result = set()
+    for bracket in (g for g in system.iter(_SVG + "g") if _class(g) == "voltaBracket"):
+        heights = [
+            float(y)
+            for path in bracket.iter(_SVG + "path")
+            for y in re.findall(r"[ML]\s*[\d.-]+[ ,]([\d.-]+)", path.get("d", ""))
+        ]
+        below = [n for n, staff in drawn.items() if heights and staff.lines[0] > min(heights)]
+        if below:
+            result.add(min(below, key=lambda n: drawn[n].lines[0]))
+    return result
 
 
 def _distance_to_lines(staff: VerovioStaff, y: float) -> float:
@@ -426,6 +444,7 @@ def split_into_staffs(  # noqa: PLR0913
     from training.omr_datasets.convert_lieder import (  # noqa: PLC0415 - circular import
         MeasureCutter,
         contains_only_supported_clefs,
+        remove_voltas,
     )
 
     name = Path(musicxml_file).stem
@@ -462,6 +481,8 @@ def split_into_staffs(  # noqa: PLR0913
             if not shows_tokens(system.drawn[of_part], symbols):
                 eprint(musicxml_file, "INFO: Skipped a staff, Verovio drew other notes or clefs")
                 continue
+            if first_staff[part] not in system.voltas:
+                symbols = remove_voltas(symbols)
             staves = system.staffs[of_part]
             staff = staves[0]
             for other in staves[1:]:
@@ -482,6 +503,7 @@ def split_into_staffs(  # noqa: PLR0913
 
 
 def _rasterize(svg: str, png_file: str) -> str:
+    install_music_fonts()
     subprocess.run(  # noqa: S603
         ["rsvg-convert", "-b", "white", "-w", str(RASTER_WIDTH), "-o", png_file],  # noqa: S607
         input=svg.encode("utf-8"),

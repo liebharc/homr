@@ -17,8 +17,8 @@ from numpy.typing import NDArray
 
 from training.omr_datasets.photo_look import Look, draw_ink
 from training.omr_datasets.photo_maps import FH, FLAT_MM, FW, PhotoConditions
+from training.omr_datasets.verovio_fonts import install_music_fonts
 
-FONTS = ["Leipzig", "Bravura", "Gootville", "Leland", "Petaluma"]
 SIZES = [30, 40, 55]  # small, normal, large staves (Verovio's scale)
 DRAWN_AT = 40  # Verovio's scale for every size: the size sets the page Verovio lays out on
 # the music is drawn at this share of the width it takes on the page: 1 is never enlarged (an
@@ -151,6 +151,7 @@ def engrave_on_template(xml: str, font: str, size: int, start: int = 0) -> Engra
     svg = toolkit(low).renderToSVG(1)
     # drawn at least as wide as it sits on the page: enlarging it afterwards would blur it
     zoom = DETAIL * SCALE * FW / (page_width * DRAWN_AT / 100)
+    install_music_fonts()
     png = cairosvg.svg2png(bytestring=svg.encode("utf-8"), background_color="white", scale=zoom)
     music = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
     if music is None:

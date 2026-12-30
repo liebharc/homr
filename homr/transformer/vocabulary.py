@@ -416,8 +416,8 @@ def kern_to_symbol_duration(kern: str) -> SymbolDuration:
         # Grace note
         return SymbolDuration(Fraction(0), dots, 1, 1, base)
     if base == 0:
-        # Special: Whoe measure rest
-        return SymbolDuration(Fraction(1), dots, 1, 1, base)
+        # Breve (double whole note)
+        return SymbolDuration(Fraction(2), dots, 1, 1, base)
 
     # If base is a power of two, it's a normal note
     if base & (base - 1) == 0:

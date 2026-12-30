@@ -46,13 +46,13 @@ from training.omr_datasets.photo_maps import (
 )
 from training.omr_datasets.photo_measure import measure_and_check
 from training.omr_datasets.photo_paste import (
-    FONTS,
     SIZES,
     bar_count,
     engrave_on_template,
     put_on_photo,
 )
 from training.omr_datasets.photo_staves import cut_page
+from training.omr_datasets.verovio_fonts import FONTS
 
 dataset_root = git_root / "datasets"
 PHOTOS_URL = "https://github.com/slobaspeed/homr-photo-pages/archive/refs/heads/main.zip"

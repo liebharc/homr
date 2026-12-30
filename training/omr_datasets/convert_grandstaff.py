@@ -79,9 +79,25 @@ def _check_staff_image(path: str, basename: str) -> str:
     return basename + "-pre.jpg"
 
 
+def has_graces_without_duration(lines: list[str]) -> bool:
+    """
+    The images show such grace notes without stems, often below a beam in the air. In real
+    scores they don't look like that.
+    """
+    return any(
+        "q" in voice and not any(c.isdigit() for c in voice)
+        for line in lines
+        if not line.startswith(("*", "!", "="))
+        for voice in line.split("\t")
+    )
+
+
 def _kern_to_tokens(path: str, basename: str) -> str:
     with open(path) as text_file:
-        result = convert_kern_to_tokens(text_file.readlines())
+        lines = text_file.readlines()
+    if has_graces_without_duration(lines):
+        return ""
+    result = convert_kern_to_tokens(lines)
 
     if calc_ratio_of_tuplets(result) > 0.2:
         return ""

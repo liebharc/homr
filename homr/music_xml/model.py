@@ -93,6 +93,7 @@ class Time:
     beats: str
     beat_type: str
     time: int = 0
+    is_hidden: bool = False
 
 
 @dataclass

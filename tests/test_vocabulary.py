@@ -116,7 +116,7 @@ barline . . . . ."""
         self.assertEqual(token_lines_to_str(result), expected)
 
     def test_durations(self) -> None:
-        self.assertEqual(get_duration("note_0"), Fraction(1))
+        self.assertEqual(get_duration("note_0"), Fraction(2))
         self.assertEqual(get_duration("note_1"), Fraction(1))
         self.assertEqual(get_duration("note_2"), Fraction(1, 2))
         self.assertEqual(get_duration("note_4"), Fraction(1, 4))

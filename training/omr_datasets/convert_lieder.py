@@ -535,9 +535,9 @@ class MeasureCutter:
                         self.octave_shifts.pop(self._position_to_staff_no(symbol), None)
                     elif symbol.rhythm.startswith("octaveShift"):
                         self.octave_shifts[self._position_to_staff_no(symbol)] = symbol
-                    # A leading repeat can precede attributes in MusicXML. It
+                    # A leading repeat or volta can precede attributes in MusicXML. It
                     # must not prevent those attributes replacing inherited ones.
-                    if symbol.rhythm != "repeatStart":
+                    if symbol.rhythm not in ("repeatStart", "voltaStart"):
                         first_measure_before_any_non_key_or_clef = False
                     measure_result.append(symbol)
 
@@ -596,6 +596,14 @@ def _remove_from_chord(symbols: list[EncodedSymbol], symbol: EncodedSymbol) -> N
         del symbols[index : index + 2]
     else:
         del symbols[index]
+
+
+def remove_voltas(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]:
+    result = symbols.copy()
+    for symbol in symbols:
+        if symbol.rhythm.startswith("volta"):
+            _remove_from_chord(result, symbol)
+    return result
 
 
 def contains_only_supported_clefs(symbols: list[EncodedSymbol]) -> float:

@@ -353,6 +353,8 @@ class PartTokenizer:
             elif isinstance(item, m.Key):
                 self.current.append_symbol(EncodedSymbol(f"keySignature_{item.fifths}"))
             elif isinstance(item, m.Time):
+                if item.is_hidden:
+                    continue
                 beat_type = item.beat_type
                 if (
                     not beat_type.isdigit()
@@ -399,7 +401,7 @@ class PartTokenizer:
         rhythm = f"{value}{grace}{'.' * min(note.dots, 2)}"
         if note.pitch is None and note.is_measure_rest:
             rhythm = _measure_rest_rhythm(duration, self.divisions)
-            symbol = EncodedSymbol(rhythm, empty, empty, empty, empty)
+            symbol = EncodedSymbol(rhythm, empty, empty, articulation, empty)
         elif note.pitch is None:
             symbol = EncodedSymbol(f"rest_{rhythm}", empty, empty, articulation, slur)
         else:

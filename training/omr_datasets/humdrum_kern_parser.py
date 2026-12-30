@@ -360,11 +360,11 @@ class HumdrumKernConverter:
     def parse_duration(self, dur: str, is_rest: bool = False, is_grace: bool = False) -> str:
         if not dur:
             raise ValueError("Missing duration " + dur)
-        has_dot = dur.endswith(".")
+        dots = "." * min(dur.count("."), 2)
         dur_val = int(dur.replace(".", ""))
         grace = "G" if is_grace else ""
         base = "rest" if is_rest else "note"
-        return f"{base}_{dur_val}{grace}{'.' if has_dot else ''}"
+        return f"{base}_{dur_val}{grace}{dots}"
 
     def kern_note_to_pitch(self, kern_note: str) -> str:
         letter = kern_note[0].upper()
