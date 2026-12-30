@@ -1047,6 +1047,45 @@ note_4 F5 _ _ _ upper
 barline . . . . ."""
         self.assertEqual(token_lines_to_str(flat_list), expected)
 
+    def test_grand_staff_dynamics_placement(self) -> None:
+        """
+        On a grand staff, a dynamic on staff 2 with placement="above" is engraved
+        between the two staves — visually identical to staff 1 with placement="below"
+        (e.g. QmWhYLo8JPz5PYpH3fsTGqwMyurmx3PyASN8p7UqaViVqo, bar 1 vs bar 5) — so
+        it should be canonicalized to `upper`. A dynamic on staff 2 with
+        placement="below" sits under the lower staff and keeps `lower`.
+        """
+        self.maxDiff = None
+        right = (
+            '<direction placement="below">'
+            "<direction-type><dynamics><ff/></dynamics></direction-type>"
+            "<staff>1</staff>"
+            "</direction>"
+            + self._eighth("C", 5, 1)
+            + self._eighth("D", 5, 1)
+            + self._eighth("E", 5, 1)
+            + self._eighth("F", 5, 1)
+        )
+        left = (
+            self._eighth("C", 3, 2) + '<direction placement="above">'
+            "<direction-type><dynamics><f/></dynamics></direction-type>"
+            "<staff>2</staff>"
+            "</direction>" + self._eighth("D", 3, 2) + '<direction placement="below">'
+            "<direction-type><dynamics><p/></dynamics></direction-type>"
+            "<staff>2</staff>"
+            "</direction>" + self._eighth("E", 3, 2) + self._eighth("F", 3, 2)
+        )
+        tokens = self._grand_staff_bar(right, left)
+        dynamics = [line for line in tokens.splitlines() if line.startswith("dynamic_")]
+        self.assertEqual(
+            dynamics,
+            [
+                "dynamic_ff _ _ _ _ upper",
+                "dynamic_f _ _ _ _ upper",
+                "dynamic_p _ _ _ _ lower",
+            ],
+        )
+
     def test_benchmarks_ignore_octave_shifts(self) -> None:
         example = """<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">
