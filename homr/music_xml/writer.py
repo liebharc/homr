@@ -27,8 +27,8 @@ class _MeasureWriter:
     """
     Writes one voice after the other, as MusicXML readers expect: each voice in the
     order of time, with a backup to the start of the measure before the next one and a
-    forward over gaps. Attributes go into the first voice at their time, directions into
-    the first voice of their staff.
+    forward over gaps. Attributes go into the first voice at their time. Clefs and
+    directions go into a voice of their staff in which a note starts or ends at their time.
     """
 
     def __init__(self, xml: ET.Element) -> None:
@@ -95,12 +95,18 @@ def _voices(measure: m.Measure) -> list[list[m.Item]]:
         by_voice.setdefault(note.voice, []).append(note)
     voices = list(by_voice.values()) or [[]]
     first_on_staff: dict[int, int] = {}
+    first_at_time: dict[tuple[int, int], int] = {}  # by staff, the voice with a note there
     for index, voice in enumerate(voices):
         for item in voice:
             if isinstance(item, m.Note):
                 first_on_staff.setdefault(item.staff, index)
+                first_at_time.setdefault((item.staff, item.start), index)
+                first_at_time.setdefault((item.staff, item.end), index)
     for item in measure.items:
-        if isinstance(item, m.Dynamics | m.OctaveShift):
+        if isinstance(item, m.Dynamics | m.OctaveShift | m.Clef) and item.time > 0:
+            first = first_on_staff.get(item.staff, 0)
+            voices[first_at_time.get((item.staff, item.time), first)].append(item)
+        elif isinstance(item, m.Dynamics | m.OctaveShift):
             voices[first_on_staff.get(item.staff, 0)].append(item)
         elif isinstance(item, m.Attribute | m.Metronome):
             voices[0].append(item)
@@ -115,7 +121,7 @@ def _order(item: m.Item) -> tuple[int, int]:
 
 
 def _note(parent: ET.Element, note: m.Note) -> None:  # noqa: C901
-    xml = _sub(parent, "note")
+    xml = _sub(parent, "note", **({"print-object": "no"} if note.is_hidden else {}))
     if note.is_grace:
         _sub(xml, "grace")
     if note.is_chord:
@@ -156,7 +162,7 @@ def _note(parent: ET.Element, note: m.Note) -> None:  # noqa: C901
 
 def _notations(note_xml: ET.Element, note: m.Note) -> None:
     parts = (note.ties, note.slurs, note.tuplets, note.ornaments, note.articulations, note.direct)
-    if not any(parts) and not note.has_tremolo:
+    if not any(parts) and note.tremolo is None:
         return
     xml = _sub(note_xml, "notations")
     for tie in note.ties:
@@ -165,12 +171,12 @@ def _notations(note_xml: ET.Element, note: m.Note) -> None:
         _sub(xml, "slur", type=slur.type, **({"number": str(slur.number)} if slur.number else {}))
     for tuplet in note.tuplets:
         _sub(xml, "tuplet", type=tuplet)
-    if note.ornaments or note.has_tremolo:
+    if note.ornaments or note.tremolo is not None:
         ornaments = _sub(xml, "ornaments")
         for tag, attrib, text in note.ornaments:
             _sub(ornaments, tag, text, **attrib)
-        if note.has_tremolo:
-            _sub(ornaments, "tremolo", 3, type="single")
+        if note.tremolo is not None:
+            _sub(ornaments, "tremolo", 3, type=note.tremolo)
     if note.articulations:
         articulations = _sub(xml, "articulations")
         for tag in note.articulations:

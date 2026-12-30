@@ -30,7 +30,7 @@ class Note:
     voice: int
     pitch: Pitch | None = None  # None for a rest
     is_unpitched: bool = False  # read: neither pitch nor rest, e.g. percussion
-    is_hidden: bool = False  # read: not printed, or without notehead
+    is_hidden: bool = False  # not printed, or without notehead
     has_notations: bool = False  # read: has a printed <notations>
     is_chord: bool = False
     is_grace: bool = False
@@ -44,9 +44,9 @@ class Note:
     position: str | None = None
     beam_state: str | None = None  # the primary beam as the model predicted it
     beams: list[tuple[int, str]] = field(default_factory=list)
+    beam_group: int | None = None  # the same for all notes of a beam
     stem: str | None = None
-    # The token doesn't tell single from two-note tremolos, scores mostly have single ones
-    has_tremolo: bool = False
+    tremolo: str | None = None  # single, or start and stop of one between two notes
     # <notations>, in this order
     ties: list[str] = field(default_factory=list)
     tied: list[str] = field(default_factory=list)  # read: <tied>, the writer draws ties

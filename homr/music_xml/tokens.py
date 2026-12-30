@@ -6,10 +6,16 @@ start in the measure, and the division and measure lengths found from them.
 import math
 from collections import defaultdict
 from fractions import Fraction
+from itertools import combinations
 
 import numpy as np
 
-from homr.transformer.vocabulary import EncodedSymbol, sort_token_chords
+from homr.transformer.vocabulary import (
+    EncodedSymbol,
+    SymbolDuration,
+    is_lower_position,
+    sort_token_chords,
+)
 
 TimeSignature = tuple[str, str]
 
@@ -25,6 +31,25 @@ def is_grace(symbol: EncodedSymbol) -> bool:
 def length(symbol: EncodedSymbol) -> Fraction:
     """In whole notes, 0 for grace notes."""
     return symbol.get_duration().fraction
+
+
+class TremoloNote(EncodedSymbol):
+    """A note of a tremolo between two notes, which sounds half as long as it's written."""
+
+    def __init__(self, symbol: EncodedSymbol, side: str) -> None:
+        super().__init__(
+            symbol.rhythm,
+            symbol.pitch,
+            symbol.lift,
+            symbol.articulation,
+            symbol.slur,
+            symbol.position,
+            symbol.coordinates,
+        )
+        self.image_coordinates = symbol.image_coordinates
+        self.side = side  # start or stop
+        written = symbol.get_duration()
+        self._duration = SymbolDuration(written.base_duration, written.dots, 2, 1, written.kern)
 
 
 class SymbolChord:
@@ -52,6 +77,8 @@ class SymbolChord:
 
     def timed(self) -> list[EncodedSymbol]:
         """Notes and rests which take time, grace notes don't."""
+        if not self.is_notes():
+            return []
         return [s for s in self.symbols if is_timed(s) and length(s) > 0]
 
     def into_positions(self) -> list["SymbolChord"]:
@@ -68,26 +95,103 @@ def group_into_chords(voice: list[EncodedSymbol]) -> list[SymbolChord]:
     """Groups with their start times."""
     groups = split_mixed_chords([SymbolChord(s) for s in sort_token_chords(voice)])
     _set_start_times(groups)
+    _shorten_measures(groups)
     return groups
 
 
-def _set_start_times(groups: list[SymbolChord]) -> None:
+def _measures(groups: list[SymbolChord]) -> list[list[SymbolChord]]:
+    measures: list[list[SymbolChord]] = [[]]
+    for group in groups:
+        measures[-1].append(group)
+        if group.is_barline():
+            measures.append([])
+    return measures
+
+
+def _end(groups: list[SymbolChord]) -> Fraction:
+    return max(
+        (g.start + length(s) for g in groups if g.is_notes() for s in g.timed()),
+        default=Fraction(0),
+    )
+
+
+def _shorten_measures(groups: list[SymbolChord]) -> None:
+    """What the tokens don't tell shows in measures which are longer than expected."""
+    measures = _measures(groups)
+    ends = [end for end in map(_end, measures) if end > 0]
+    if not ends:
+        return
+    expected = Fraction(np.median(ends))  # type: ignore[arg-type]
+    for measure in measures:
+        for group in measure:
+            if group.rhythm.startswith("timeSignature"):
+                numerator, denominator = group.rhythm.removeprefix("timeSignature").split("/")
+                expected = Fraction(int(numerator), int(denominator)) if numerator else expected
+        if _end(measure) > expected:
+            _find_tremolo_pairs(measure, expected)
+        if _end(measure) > expected:
+            _find_overlaps(measure, expected)
+
+
+def _find_tremolo_pairs(measure: list[SymbolChord], expected: Fraction) -> None:
+    """
+    The tokens don't tell a tremolo between two notes from two single ones. Both notes are
+    written with the length of the pair, so a measure with such pairs is too long.
+    """
+    if not any("tremolo" in s.articulation for group in measure for s in group.symbols):
+        return
+    end = _end(measure)
+    written = [group.symbols for group in measure]
+    for is_lower in (False, True):
+        _pair_tremolos(measure, is_lower)
+    _set_start_times(measure)
+    if abs(_end(measure) - expected) >= end - expected:
+        for group, symbols in zip(measure, written, strict=True):
+            group.symbols = symbols
+        _set_start_times(measure)
+
+
+def _pair_tremolos(measure: list[SymbolChord], is_lower: bool) -> None:
+    first: tuple[SymbolChord, str] | None = None
+    for group in measure:
+        notes = [s for s in group.timed() if is_lower_position(s.position) == is_lower]
+        tremolo = next((s for s in notes if "tremolo" in s.articulation), None)
+        if tremolo is None:
+            first = None if notes else first
+        elif first is None or first[1] != tremolo.rhythm:
+            first = (group, tremolo.rhythm)
+        else:
+            for chord, side in ((first[0], "start"), (group, "stop")):
+                chord.symbols = [
+                    (
+                        TremoloNote(s, side)
+                        if s.rhythm == tremolo.rhythm and is_lower_position(s.position) == is_lower
+                        else s
+                    )
+                    for s in chord.symbols
+                ]
+            first = None
+
+
+def _set_start_times(groups: list[SymbolChord], overlapping: frozenset[int] = frozenset()) -> None:
     """
     Tokens say which notes start together, not when. A group starts when the earliest
     still-sounding note ends (that is how training data is grouped), but not before the
-    earlier notes of its own positions (voices) have ended.
+    earlier notes of its own positions (voices) have ended. The groups with an index in
+    overlapping don't wait for their positions.
     """
     time = Fraction(0)
     sounding: list[Fraction] = []
     voice_free: dict[str, Fraction] = {}
-    for group in groups:
+    for index, group in enumerate(groups):
         if group.is_barline():
             group.start = time
             time, sounding, voice_free = Fraction(0), [], {}
             continue
-        timed = group.timed() if group.is_notes() else []
-        free = max((voice_free.get(s.position, Fraction(0)) for s in timed), default=Fraction(0))
-        time = max(time, free)
+        timed = group.timed()
+        if index not in overlapping:
+            free = (voice_free.get(s.position, Fraction(0)) for s in timed)
+            time = max(time, max(free, default=Fraction(0)))
         sounding = [end for end in sounding if end > time]
         group.start = time
         if not timed:
@@ -98,6 +202,26 @@ def _set_start_times(groups: list[SymbolChord]) -> None:
         sounding.extend(time + length(s) for s in timed)
         time = min(sounding)
         sounding = [end for end in sounding if end > time]
+
+
+_MAX_OVERLAPS = 3
+
+
+def _find_overlaps(measure: list[SymbolChord], expected: Fraction) -> None:
+    """
+    A position can hold two voices, e.g. if a staff has three. If a measure is too long,
+    look for the groups which started while an earlier note of their position still
+    sounded, so that the measure gets its expected length.
+    """
+    candidates = [i for i, group in enumerate(measure) if group.timed()]
+    for count in range(1, _MAX_OVERLAPS + 1):
+        if math.comb(len(candidates), count) > 500:  # noqa: PLR2004
+            break
+        for overlapping in combinations(candidates, count):
+            _set_start_times(measure, frozenset(overlapping))
+            if _end(measure) == expected:
+                return
+    _set_start_times(measure)
 
 
 _BEFORE_NOTES_ORDER = ["clef", "keySignature", "timeSignature"]

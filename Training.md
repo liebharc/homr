@@ -148,9 +148,9 @@ Commit: b37c78a93962ecd3b4d64c17c1e4e9452e695497
 Day: 25 November
 Transformer Smoke Test: 5%
 System Level: 6.5 diffs, SER: 3.6%
-Polish scores: 13.8%
-SMB scores: 12.7%
-SMP scores: 4.9%
+Polish scores: 13.8% | 13.41% after MusicXML fixes
+SMB scores: 12.7% | 12.65% after MusicXML fixes
+SMP scores: 4.9% | 4.56% after MusicXML fixes
 
 https://github.com/liebharc/homr/pull/236 
 

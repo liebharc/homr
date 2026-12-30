@@ -6,6 +6,9 @@ from fractions import Fraction
 
 from homr.music_xml import model as m
 
+# The time modification of a tremolo between two notes, which is no tuplet
+TREMOLO = (2, 1)
+
 # Start and duration in whole notes of a chord of a run of tuplet chords
 _Run = list[tuple[list[m.Note], Fraction, Fraction]]
 
@@ -28,7 +31,7 @@ def mark_tuplets(part: m.Part) -> None:
             run: _Run = []
             run_format: tuple[int, int] | None = None
             for chord in sorted(chords, key=lambda c: c[0].start):
-                tuplet = [n for n in chord if n.time_modification is not None]
+                tuplet = [n for n in chord if n.time_modification not in (None, TREMOLO)]
                 chord_format = tuplet[0].time_modification if tuplet else None
                 if chord_format != run_format and run:
                     _mark_run(run)
@@ -70,12 +73,19 @@ def _split(
     tuplets: list[tuple[int, int]] = []
     pending: list[int] = []
     total = Fraction(0)
-    for index, (_, start, duration) in enumerate(run):
+    for index, (chord, start, duration) in enumerate(run):
         pending.append(index)
         total += duration
+        if len(pending) < _minimum_chords(chord):
+            continue
         denominator = measure(start, total, start + duration).denominator
         if denominator & (denominator - 1) == 0:  # a power of two: on the beat grid
             tuplets.append((pending[0], index))
             pending = []
             total = Fraction(0)
     return tuplets, pending
+
+
+def _minimum_chords(chord: list[m.Note]) -> int:
+    # A dotted note is as long as a whole triplet, but it's one only if a tremolo repeats it
+    return 1 if any(n.tremolo == "single" for n in chord) else 2

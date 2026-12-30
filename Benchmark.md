@@ -184,6 +184,16 @@ poetry run python -m validation.staff_structure compare before.jsonl after.jsonl
 - `prepare --backgrounds <dir>` uses your photos as surroundings.
 - "of clean correct" counts only pages which are correct on the clean variant.
 
+## Voices Round Trip
+
+Converts random scores to tokens and back to MusicXML and compares chords, voices, tuplets and stems with the original. It checks the parser and the generator, without images or a model:
+
+```bash
+poetry run python -m validation.voices_round_trip --differences differences.txt
+```
+
+Another `--seed` takes other scores. Check a change with `--dataset lieder`, `quartets` and `pdmx`, so that it doesn't fit just one of them.
+
 ## Benchmark results
 
 All results are mean OMR-NED in % over the samples where the tool produced output. Means are only comparable between tools when coverage is similar. The benchmarks accept octave lines (8va) and octave clefs; the parser rejects them for training. MusicXML pitches are sounding pitches, so they are scored as written in `<pitch>`. For performance on latest homr model, refer to `Training.md` for details.

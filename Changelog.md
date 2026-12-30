@@ -13,6 +13,7 @@ All notable changes to this project will be documented here.
 
 ### Changed
 
+- Voices in the MusicXML output have hidden rests instead of forwards, keep their tuplets and can change the staff.
 - Better detection of systems and grand staffs.
 - A photo of two pages side by side keeps only the left page.
 - A page without a printed time signature continues in the time signature of the previous page.

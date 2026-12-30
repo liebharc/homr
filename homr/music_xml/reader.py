@@ -103,7 +103,8 @@ class _MeasureReader:
             note.time_modification = (_int(actual), _int(normal))
         note.beams = [(int(b.get("number", "1")), _text(b)) for b in xml.findall("beam")]
         note.ties = [tie.get("type", "") for tie in xml.findall("tie")]
-        _read_notations(note, xml.find("notations"))
+        for notations in xml.findall("notations"):  # MuseScore writes unprinted ones separately
+            _read_notations(note, notations)
         if not note.is_chord:
             self.last_start = self.time
             if not note.is_grace:
@@ -176,11 +177,9 @@ def _number(text: str) -> int | float | None:
     return int(value) if value.is_integer() else value
 
 
-def _read_notations(note: m.Note, xml: ET.Element | None) -> None:
-    if xml is None:
-        return
+def _read_notations(note: m.Note, xml: ET.Element) -> None:
     # A tuplet counts whether or not it's printed
-    note.tuplets = [t.get("type", "") for t in xml.findall("tuplet")]
+    note.tuplets += [t.get("type", "") for t in xml.findall("tuplet")]
     if not _visible(xml):
         return
     note.has_notations = True

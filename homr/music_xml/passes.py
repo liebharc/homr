@@ -1,67 +1,32 @@
 """Passes which complete the model after all tokens are laid out, in the order of PASSES."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
 
 from homr.music_xml import mapping
 from homr.music_xml import model as m
 from homr.music_xml.accidentals import add_accidentals
-from homr.music_xml.builder import get_xml_voice
 from homr.music_xml.tuplets import mark_tuplets
-
-
-def rebalance_voices(part: m.Part) -> None:
-    """Stable, non-overlapping voices per staff for each measure."""
-    for measure in part.measures:
-        if not measure.is_rest_filler:
-            _rebalance_measure(measure)
-
-
-def _rebalance_measure(measure: m.Measure) -> None:
-    events: list[list[m.Note]] = []
-    for note in measure.notes():
-        last = events[-1][0] if events else None
-        if note.is_chord and last is not None and _same_event(last, note):
-            events[-1].append(note)
-        else:
-            events.append([note])
-    by_staff: dict[int, list[list[m.Note]]] = defaultdict(list)
-    for event in events:
-        by_staff[event[0].staff].append(event)
-    for staff, staff_events in by_staff.items():
-        active: list[tuple[int, int]] = []  # end and voice
-        for event in sorted(staff_events, key=lambda e: (e[0].start, e[0].end)):
-            first = event[0]
-            active = [(end, voice) for end, voice in active if end > first.start]
-            used = {voice for _, voice in active}
-            # The second voice of the model (e.g. upper2) prefers the second voice
-            voice = 2 if first.is_second_voice else 1
-            if voice in used:
-                voice = next(v for v in range(1, len(used) + 2) if v not in used)
-            active.append((first.end, voice))
-            for note in event:
-                note.voice = get_xml_voice(staff, voice - 1)
-
-
-def _same_event(a: m.Note, b: m.Note) -> bool:
-    return (a.staff, a.start, a.end) == (b.staff, b.start, b.end)
+from homr.music_xml.voices import assign_voices, fill_gaps
 
 
 def convert_ties(part: m.Part) -> None:
     """
     The model learns slurs and ties as one class, so a tie reaches us as a slur.
     A slur is a tie when it joins a chord to the next chord of its own voice and
-    both notes have the same pitch. Ties cross barlines, so this runs per part.
+    both notes have the same pitch. Ties cross barlines, so this runs per part. A voice
+    can have another number in the next measure, its position tells it then.
     """
-    previous: dict[tuple[int, int], list[m.Note]] = {}
+    previous: dict[tuple[int, int | str | None], list[m.Note]] = {}
     for measure in part.measures:
         for event in measure.chords():
-            key = (event[0].staff, event[0].voice)
-            before = previous.get(key)
-            previous[key] = event
-            if before is not None:
-                _tie_event(before, event)
+            first = event[0]
+            for voice in (first.voice, first.position):
+                before = previous.get((first.staff, voice))
+                previous[first.staff, voice] = event
+                if before is not None:
+                    _tie_event(before, event)
 
 
 def _slur(note: m.Note, slur_type: str) -> m.Slur | None:
@@ -104,15 +69,45 @@ def _tie_event(before: list[m.Note], after: list[m.Note]) -> None:
 
 
 def add_stems(part: m.Part) -> None:
-    """Where a staff has two voices in a measure, the first has stems up, the second down."""
+    """
+    Where voices of a staff sound together, the first has stems up, the second down. A
+    voice which comes from the other staff has them up if it's above the others. Readers
+    find the direction of the other stems themselves.
+    """
     for measure in part.measures:
-        notes = [n for n in measure.notes() if not n.is_rest]
-        for staff in {n.staff for n in notes}:
-            on_staff = [n for n in notes if n.staff == staff]
-            if len({n.is_second_voice for n in on_staff if n.position}) < 2:
+        chords = [c for c in measure.chords() if not c[0].is_grace]
+        staves: dict[int, set[int]] = defaultdict(set)
+        for chord in chords:
+            staves[chord[0].voice].add(chord[0].staff)
+        for chord in chords:
+            first = chord[0]
+            if first.is_rest or first.position is None or first.type in ("whole", "breve"):
                 continue
-            for note in on_staff:
-                note.stem = "down" if note.is_second_voice else "up"
+            others = [
+                o
+                for o in chords
+                if o[0].staff == first.staff
+                and o[0].voice != first.voice
+                and o[0].start < first.end
+                and first.start < o[0].end
+            ]
+            if not others:
+                continue
+            is_down = first.is_second_voice
+            heights = [_height(o) for o in others if not o[0].is_rest]
+            if heights and len(staves[first.voice]) > 1:
+                if _height(chord) < min(heights):
+                    is_down = True
+                elif _height(chord) > max(heights):
+                    is_down = False
+            for note in chord:
+                note.stem = "down" if is_down else "up"
+
+
+def _height(chord: list[m.Note]) -> float:
+    """The mean step of the notes on the staff."""
+    steps = [7 * int(n.pitch.octave) + "CDEFGAB".index(n.pitch.step) for n in chord if n.pitch]
+    return sum(steps) / len(steps)
 
 
 @dataclass
@@ -166,23 +161,10 @@ def convert_beams(part: m.Part) -> None:
             close(key)
     for key in list(open_groups):
         close(key)
-    for group in groups:
-        _join_voice(group)
+    for number, group in enumerate(groups):
+        for note in (n for event in group for n in event.notes):
+            note.beam_group = number
         _write_beams([event.notes[0] for event in group])
-
-
-def _join_voice(group: list[_BeamEvent]) -> None:
-    """
-    A beam is drawn within one voice. A beam across staves belongs to the voice of the
-    staff with most of its notes, the notes on the other staff are cross-staff notes.
-    On a tie it's the lower staff, so that a passage of such beams keeps one voice.
-    """
-    staves = Counter(event.staff for event in group)
-    main = max(staves, key=lambda staff: (staves[staff], staff))
-    voice = next(event.notes[0].voice for event in group if event.staff == main)
-    for event in group:
-        for note in event.notes:
-            note.voice = voice
 
 
 def _beam_events(part: m.Part) -> list[_BeamEvent]:
@@ -238,7 +220,15 @@ def _write_beams(notes: list[m.Note]) -> None:
             note.beams.append((level, beam))
 
 
-PASSES = [rebalance_voices, convert_ties, add_accidentals, add_stems, convert_beams, mark_tuplets]
+PASSES = [
+    convert_beams,
+    assign_voices,
+    convert_ties,
+    add_accidentals,
+    add_stems,
+    fill_gaps,
+    mark_tuplets,
+]
 
 
 def shorten_measure_rests_in_pickup(parts: list[m.Part]) -> None:

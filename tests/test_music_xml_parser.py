@@ -823,6 +823,14 @@ barline . . . . ."""
             ],
         )
 
+    def test_tuplet_in_a_second_notations_element(self) -> None:
+        """MuseScore writes a tie and an unprinted tuplet on one note as two <notations>."""
+        start = '<tied type="stop"/></notations><notations print-object="no"><tuplet type="start"/>'
+        self.assertEqual(
+            self._rhythms_per_measure(self._triplet_measure(1, start)),
+            [["note_12", "note_12", "note_12", "note_4"]],
+        )
+
     def test_tremolo_keeps_its_written_length(self) -> None:
         """A two-note tremolo has a <time-modification> but is not a tuplet (Lieder, Élégie)."""
         half = "<time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes></time-modification>"

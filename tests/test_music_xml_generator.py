@@ -5,8 +5,9 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from homr.music_xml.passes import convert_ties, rebalance_voices
+from homr.music_xml.passes import convert_ties
 from homr.music_xml.tokens import SymbolChord, _split_mixed_chord
+from homr.music_xml.voices import assign_voices
 from homr.music_xml_generator import (
     XmlGeneratorArguments,
     generate_xml,
@@ -614,7 +615,7 @@ barline . . . . ."""
             ],
         )
 
-    def test_rebalance_measure_voices_assigns_stable_voices_per_staff(self) -> None:
+    def test_assign_voices_gives_stable_voices_per_staff(self) -> None:
         part = ET.Element("part", id="P1")
         measure = ET.SubElement(part, "measure", number="1")
 
@@ -640,10 +641,11 @@ barline . . . . ."""
         measure.append(note6)
 
         model = read_part(part)
-        rebalance_voices(model)
+        assign_voices(model)
 
         voices = [note.voice for note in model.measures[0].notes()]
-        self.assertEqual(voices, [2, 1, 1, 1, 6, 5])
+        # Without gaps comes first
+        self.assertEqual(voices, [2, 1, 1, 1, 5, 6])
 
     def _build_test_note(
         self, duration: int, staff: int, voice: int, is_chord: bool = False
@@ -1262,8 +1264,9 @@ barline . . . . ."""
         for child in _first_measure(xml):
             if child.tag == "note":
                 voice = child.findtext("voice", "")
+                hidden = "hidden " if child.get("print-object") == "no" else ""
                 voices.setdefault(voice, []).append(
-                    _pitch(child) + child.findtext("pitch/octave", "")
+                    hidden + _pitch(child) + child.findtext("pitch/octave", "")
                 )
             elif (
                 child.tag == "attributes" and voice and child.find("clef[@number='2']") is not None
@@ -1272,11 +1275,11 @@ barline . . . . ."""
         self.assertEqual(
             voices,
             {
-                # The clef of the lower staff changes after the first eighth
-                "1": ["rest", "clef", "A3", "F5", "A5", "F5", "D5"],
-                "2": ["F3"],
-                "5": ["D2", "A2", "F4", "A4", "F4", "A4"],
-                "6": ["C4"],
+                # The clef of the lower staff changes after the first eighth. F3 fills the
+                # time in which the lower staff has neither a note nor a rest.
+                "1": ["rest", "A3", "hidden rest", "F5", "A5", "D5", "F5"],
+                "5": ["D2", "A2", "clef", "F3", "F4", "A4", "F4", "A4"],
+                "6": ["hidden rest", "C4"],
             },
         )
 

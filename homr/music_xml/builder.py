@@ -10,12 +10,14 @@ from homr.music_xml import model as m
 from homr.music_xml.tokens import (
     SymbolChord,
     TimeSignature,
+    TremoloNote,
     division_and_measure_lengths,
     group_into_chords,
     starts_with_time_signature,
     time_signature_length,
     time_signature_of,
 )
+from homr.music_xml.voices import get_xml_voice
 from homr.simple_logging import eprint
 from homr.transformer.vocabulary import (
     OCTAVE_SHIFT_STOP,
@@ -32,11 +34,6 @@ from homr.transformer.vocabulary import (
 
 def get_staff(symbol: EncodedSymbol) -> int:
     return 2 if is_lower_position(symbol.position) else 1
-
-
-def get_xml_voice(staff_num: int, rhythmic_layer: int) -> int:
-    """Voice numbers are part-global: staff 1 has voices 1-4, staff 2 voices 5-8."""
-    return (staff_num - 1) * 4 + rhythmic_layer + 1
 
 
 def kind_of(group: SymbolChord) -> str:
@@ -297,17 +294,22 @@ class PartBuilder:
         )
 
     def mark_whole_measure_rests(self) -> None:
-        """A whole rest alone in its staff fills the measure in any meter, e.g. 9/8."""
-        for staff in {n.staff for n in self.measure.notes()}:
-            notes = [n for n in self.measure.notes() if n.staff == staff and not n.is_grace]
-            if len(notes) != 1:
+        """
+        A rest which is as long as the measure and alone in its position fills the
+        measure, e.g. rest_2. in 3/4. A whole rest alone in its staff does so in any meter.
+        """
+        length = self.divisions(self.nominator)
+        notes = [n for n in self.measure.notes() if not n.is_grace]
+        for rest in notes:
+            if not rest.is_rest or rest.time_modification is not None:
                 continue
-            rest = notes[0]
-            is_whole_rest = rest.is_rest and rest.type == "whole" and rest.dots == 0
-            if is_whole_rest and rest.time_modification is None:
+            on_staff = [n for n in notes if n.staff == rest.staff]
+            in_position = [n for n in on_staff if n.position == rest.position]
+            is_whole = rest.type == "whole" and rest.dots == 0 and len(on_staff) == 1
+            if is_whole or (rest.duration == length and len(in_position) == 1):
                 rest.is_measure_rest = True
                 rest.start = 0
-                rest.duration = self.divisions(self.nominator)
+                rest.duration = length
 
     def add_measure_rests(self, measure: m.Measure) -> None:
         for staff in (1, 2) if self.part.has_two_staves else (1,):
@@ -351,11 +353,11 @@ class PartBuilder:
         self.shift_octaves = {}
 
     def note_chord(self, chord: SymbolChord) -> list[m.Note]:
-        """The notes of one position: a chord per duration, rests after the notes."""
+        """The notes of one position: a chord per duration, the lowest note first, then rests."""
         start = self.divisions(chord.start, minimum=0)
         result: list[m.Note] = []
         for layer, (layer_duration, symbols) in enumerate(_group_notes(chord.symbols).items()):
-            notes = [n for n in symbols if n.pitch not in (empty, nonote)]
+            notes = sorted((n for n in symbols if n.pitch not in (empty, nonote)), key=_height)
             rests = [n for n in symbols if n.pitch in (empty, nonote)]
             for i, note in enumerate(notes):
                 result.append(self.note(note, layer, i > 0, start))
@@ -399,6 +401,8 @@ class PartBuilder:
         if beam in mapping.BEAMS and note.pitch is not None:
             note.beam_state = mapping.BEAMS[beam]  # completed by passes.convert_beams
         self.add_articulations(note, symbol.articulation)
+        if note.tremolo is not None and isinstance(symbol, TremoloNote):
+            note.tremolo = symbol.side
         self.add_slurs(note, slurs, staff)
         if symbol.image_coordinates is not None:
             x, y = symbol.image_coordinates
@@ -421,7 +425,7 @@ class PartBuilder:
                 elif container == "articulations":
                     note.articulations.append(tag)
                 elif articulation == "tremolo":
-                    note.has_tremolo = True
+                    note.tremolo = "single"
                 else:
                     note.ornaments.append((tag, {}, None))
 
@@ -461,6 +465,10 @@ def _add_signs(barline: m.Barline, signs: list[m.Repeat] | list[m.BarStyle]) -> 
             eprint("barline already has a repeat")
             continue
         barline.children.append(m.Repeat(sign.direction) if isinstance(sign, m.Repeat) else sign)
+
+
+def _height(symbol: EncodedSymbol) -> tuple[int, int]:
+    return int(symbol.pitch[1:]), "CDEFGAB".index(symbol.pitch[0])
 
 
 def _group_notes(notes: list[EncodedSymbol]) -> dict[Fraction, list[EncodedSymbol]]:
