@@ -57,6 +57,9 @@ def create_chord_over_two_staffs(symbols: list[EncodedSymbol]) -> list[EncodedSy
     key = []
     time = []
     clef = []
+    voltas = []
+    dynamics = []
+    octave_shifts = []
     notes_or_rests = []
     for symbol in symbols:
         rhythm = symbol.rhythm
@@ -71,21 +74,28 @@ def create_chord_over_two_staffs(symbols: list[EncodedSymbol]) -> list[EncodedSy
                 time.append(symbol)
         elif rhythm.startswith("clef"):
             clef.append(symbol)
+        elif rhythm.startswith("volta"):
+            if symbol not in voltas:
+                voltas.append(symbol)
+        elif rhythm.startswith("dynamic"):
+            dynamics.append(symbol)
+        elif rhythm.startswith("octaveShift"):
+            octave_shifts.append(symbol)
         else:
             notes_or_rests.append(symbol)
     result = []
     result.extend(barlines)
-    for i, symbol in enumerate(clef):
-        is_first = i == 0
-        if not is_first:
-            result.append(EncodedSymbol("chord"))
-        result.append(symbol)
+    for group in (clef,):
+        for i, symbol in enumerate(group):
+            if i > 0:
+                result.append(EncodedSymbol("chord"))
+            result.append(symbol)
     result.extend(key)
     result.extend(time)
-
-    for i, symbol in enumerate(notes_or_rests):
-        is_first = i == 0
-        if not is_first:
-            result.append(EncodedSymbol("chord"))
-        result.append(symbol)
+    result.extend(voltas)
+    for group in (dynamics, octave_shifts, notes_or_rests):
+        for i, symbol in enumerate(group):
+            if i > 0:
+                result.append(EncodedSymbol("chord"))
+            result.append(symbol)
     return result
