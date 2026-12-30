@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import multiprocessing
@@ -5,9 +6,11 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -323,6 +326,43 @@ def musescore_env() -> dict[str, str]:
     }
 
 
+_MUSESCORE_RUN_ENV = "HOMR_MUSESCORE_RUN"
+
+
+def _kill_tagged_descendants(run_tag: str) -> None:
+    """
+    MuseScore 4's bundled crashpad_handler detaches via setsid() when mscore4portable
+    crashes (e.g. segfault or divide error) and can stay alive leaking gigabytes of RAM
+    until the kernel OOM-kills processes. Tagging each MuseScore invocation with a unique
+    env var lets us surgically kill any surviving descendants of that run.
+    """
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return
+    needle = f"{_MUSESCORE_RUN_ENV}={run_tag}".encode()
+    my_pid = os.getpid()
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == my_pid:
+            continue
+        try:
+            environ = (entry / "environ").read_bytes()
+        except OSError:
+            continue
+        if needle in environ.split(b"\0"):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def _job_output_exists(job: dict[str, str]) -> bool:
+    out_name = job["out"]
+    root, ext = os.path.splitext(out_name)
+    out_name_alt = f"{root}-1{ext}"
+    return os.path.exists(out_name) or os.path.exists(out_name_alt)
+
+
 def _run_musescore(all_jobs: list[tuple[str, dict[str, str]]]) -> None:
     """
     Runs (style file, job) pairs. MuseScore ignores a style inside a job file and takes only
@@ -333,12 +373,16 @@ def _run_musescore(all_jobs: list[tuple[str, dict[str, str]]]) -> None:
     def run(style_file: str, jobs: list[dict[str, str]]) -> bool:
         with open("job.json", "w") as f:
             json.dump(jobs, f)
-        result = subprocess.run(  # noqa: S603
-            [musescore_path, "--force", "-S", style_file, "-j", "job.json"],
-            env=musescore_env(),
-            check=False,
-        )
-        os.remove("job.json")
+        run_tag = f"{os.getpid()}-{uuid.uuid4().hex}"
+        try:
+            result = subprocess.run(  # noqa: S603
+                [musescore_path, "--force", "-S", style_file, "-j", "job.json"],
+                env={**musescore_env(), _MUSESCORE_RUN_ENV: run_tag},
+                check=False,
+            )
+        finally:
+            _kill_tagged_descendants(run_tag)
+            os.remove("job.json")
         return result.returncode == 0
 
     BATCH_SIZE = 50
@@ -358,9 +402,11 @@ def _run_musescore(all_jobs: list[tuple[str, dict[str, str]]]) -> None:
         if run(style_file, batch):
             continue
 
-        # Batch failed - retry each job individually
+        # Batch failed - retry the remaining jobs individually
         eprint(f"Batch {batch_idx + 1} failed, retrying individually")
         for job in batch:
+            if _job_output_exists(job):
+                continue
             if not run(style_file, [job]):
                 eprint("Failed:", job["in"])
                 failed_files.append(job["in"])

@@ -11,6 +11,7 @@ from pathlib import Path
 
 _GRANDSTAFF = "datasets/grandstaff/flat/"
 _PHOTO_STAVES = "datasets/photo_pages/staves/"
+_NATIVE = "datasets/pdmx_native/"
 # <piece>-<page>-<staff>.png from MuseScore, <piece>-vrv-<system>-<part>.png from Verovio
 _STAFF_NUMBER = re.compile(r"(-vrv)?-\d+-\d+$")
 
@@ -19,6 +20,11 @@ git_root = Path(__file__).parent.parent.parent.absolute()
 
 def is_grandstaff_image(image: str) -> bool:
     return image.startswith(_GRANDSTAFF)
+
+
+def is_native_image(image: str) -> bool:
+    """Staves which homr cut from augmented pages, they need less augmentation."""
+    return image.startswith(_NATIVE)
 
 
 @cache

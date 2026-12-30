@@ -87,8 +87,11 @@ def test_only_grandstaff_images_get_a_margin(
     assert distort.call_args.args[0].shape[0] == height
 
 
-def test_occlusions_are_lower_than_a_notehead() -> None:
-    transform = image_utils._make_geometric_transforms(allow_occlusions=True)
+@pytest.mark.parametrize(
+    "transform",
+    [image_utils._make_geometric_transforms(True), image_utils._get_native_transforms()],
+)
+def test_occlusions_are_lower_than_a_notehead(transform: A.Compose) -> None:
     dropout = next(t for t in transform.transforms if isinstance(t, A.CoarseDropout))
     assert max(dropout.hole_height_range) <= 8
 
