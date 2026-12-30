@@ -49,6 +49,9 @@ class ScoreTransformerWrapper(nn.Module):
         self.slur_emb = TokenEmbedding(
             config.decoder_dim, config.num_slur_tokens, l2norm_embed=l2norm_embed
         )
+        self.staff_emb = TokenEmbedding(
+            config.decoder_dim, config.num_position_tokens, l2norm_embed=l2norm_embed
+        )
 
         self.pos_emb = AbsolutePositionalEmbedding(
             config.decoder_dim, config.max_seq_len, l2norm_embed=l2norm_embed
@@ -75,6 +78,7 @@ class ScoreTransformerWrapper(nn.Module):
             nn.init.normal_(self.rhythm_emb.emb.weight, std=1e-5)
             nn.init.normal_(self.articulation_emb.emb.weight, std=1e-5)
             nn.init.normal_(self.slur_emb.emb.weight, std=1e-5)
+            nn.init.normal_(self.staff_emb.emb.weight, std=1e-5)
             nn.init.normal_(self.pos_emb.emb.weight, std=1e-5)
         else:
             # Use transformer standard initialization (std=0.02)
@@ -84,6 +88,7 @@ class ScoreTransformerWrapper(nn.Module):
             nn.init.normal_(self.rhythm_emb.emb.weight, std=0.02)
             nn.init.normal_(self.articulation_emb.emb.weight, std=0.02)
             nn.init.normal_(self.slur_emb.emb.weight, std=0.02)
+            nn.init.normal_(self.staff_emb.emb.weight, std=0.02)
             nn.init.normal_(self.pos_emb.emb.weight, std=0.02)
 
     def forward(
@@ -93,6 +98,7 @@ class ScoreTransformerWrapper(nn.Module):
         lifts: torch.Tensor,
         articulations: torch.Tensor,
         slurs: torch.Tensor,
+        positions: torch.Tensor,
         context: torch.Tensor | None = None,
         cache_len: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
@@ -107,6 +113,7 @@ class ScoreTransformerWrapper(nn.Module):
                 + self.lift_emb(lifts)
                 + self.articulation_emb(articulations)
                 + self.slur_emb(slurs)
+                + self.staff_emb(positions)
                 + self.pos_emb(rhythms)
             )
 
@@ -144,6 +151,7 @@ class ScoreTransformerWrapper(nn.Module):
                 + self.lift_emb(lifts)
                 + self.articulation_emb(articulations)
                 + self.slur_emb(slurs)
+                + self.staff_emb(positions)
                 + self.pos_emb(rhythms, offset=cache_len)
             )
 
@@ -290,6 +298,7 @@ class ScoreDecoder(nn.Module):
         out_lift = nonote_tokens
         out_articulations = nonote_tokens
         out_slurs = nonote_tokens
+        out_positions = nonote_tokens
         mask = kwargs.pop("mask", None)
         context_first = kwargs.pop("context")
         context_later = context_first[:, :0]
@@ -310,6 +319,7 @@ class ScoreDecoder(nn.Module):
             x_rhythm = out_rhythm[:, -1:]
             x_articulations = out_articulations[:, -1:]
             x_slurs = out_slurs[:, -1:]
+            x_positions = out_positions[:, -1:]
 
             if step == 0:
                 context = context_first
@@ -322,6 +332,7 @@ class ScoreDecoder(nn.Module):
                 lifts=x_lift,
                 articulations=x_articulations,
                 slurs=x_slurs,
+                positions=x_positions,
                 context=context,
                 cache_len=torch.Tensor([step]).to(self.device).long(),
                 mask=mask,
@@ -363,6 +374,7 @@ class ScoreDecoder(nn.Module):
             out_rhythm = torch.cat((out_rhythm, rhythm_sample), dim=-1)
             out_articulations = torch.cat((out_articulations, articulation_sample), dim=-1)
             out_slurs = torch.cat((out_slurs, slur_sample), dim=-1)
+            out_positions = torch.cat((out_positions, position_sample), dim=-1)
             mask = F.pad(mask, (0, 1), value=True)
 
         self.net.train(was_training)
@@ -416,6 +428,7 @@ class ScoreDecoder(nn.Module):
                     lifts=liftsi,
                     articulations=articulationsi,
                     slurs=slursi,
+                    positions=positionsi,
                     mask=attention_mask,
                     cache=None,
                     return_center_of_attention=False,
@@ -465,6 +478,7 @@ class ScoreDecoder(nn.Module):
                 lifts=liftsi,
                 articulations=articulationsi,
                 slurs=slursi,
+                positions=positionsi,
                 mask=attention_mask,
                 cache=None,
                 return_center_of_attention=False,

@@ -24,6 +24,8 @@ class ScoreDecoder:
         self.config = config
         self.net = transformer
         self.io_binding = self.net.io_binding()
+        # Older models don't take the positions as input
+        self.has_positions_input = any(i.name == "positions" for i in self.net.get_inputs())
         self.max_seq_len = config.max_seq_len
         self.eos_token = config.eos_token
 
@@ -66,6 +68,7 @@ class ScoreDecoder:
         out_lift = nonote_tokens
         out_articulations = nonote_tokens
         out_slurs = nonote_tokens
+        out_positions = nonote_tokens
         cache, kv_input_names, kv_output_names = self.init_cache()
         output_names = self.output_names + kv_output_names
         context = kwargs["context"]
@@ -79,6 +82,7 @@ class ScoreDecoder:
             x_rhythm = out_rhythm[:, -1:]
             x_articulations = out_articulations[:, -1:]
             x_slurs = out_slurs[:, -1:]
+            x_positions = out_positions[:, -1:]
 
             # after the first step we don't pass the full context into the decoder
             # x_transformers uses [:, :0] to split the context
@@ -91,6 +95,8 @@ class ScoreDecoder:
             self.io_binding.bind_cpu_input("lifts", x_lift)
             self.io_binding.bind_cpu_input("articulations", x_articulations)
             self.io_binding.bind_cpu_input("slurs", x_slurs)
+            if self.has_positions_input:
+                self.io_binding.bind_cpu_input("positions", x_positions)
             self.io_binding.bind_cpu_input("context", context)
             self.io_binding.bind_cpu_input("cache_len", np.array([step], dtype=np.int64))
             for name, cache_val in zip(kv_input_names, cache, strict=True):
@@ -149,6 +155,7 @@ class ScoreDecoder:
             out_rhythm = np.concatenate((out_rhythm, rhythm_sample), axis=-1)
             out_articulations = np.concatenate((out_articulations, articulation_sample), axis=-1)
             out_slurs = np.concatenate((out_slurs, slur_sample), axis=-1)
+            out_positions = np.concatenate((out_positions, position_sample), axis=-1)
 
         return symbols
 
