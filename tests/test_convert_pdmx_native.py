@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from collections import Counter
@@ -126,6 +127,78 @@ class TestConvertPdmxNative(unittest.TestCase):
 
         self.assertEqual(total, n_pages)
         self.assertEqual(len(lines), n_pages)
+
+    def test_process_musicxml_files_only_tokens_rewrites_existing_without_segnet(self) -> None:
+        staffs = [
+            {
+                "id": 0,
+                "is_grandstaff": False,
+                "box": [0.0, 0.0, 100.0, 20.0],
+                "tokens": "clef_G2 _ _ _ _ upper\nnote_4 D4 _ _ _ upper\n",
+            },
+            {
+                "id": 2,
+                "is_grandstaff": False,
+                "box": [0.0, 80.0, 100.0, 100.0],
+                "tokens": "clef_G2 _ _ _ _ upper\nnote_4 G4 _ _ _ upper\n",
+            },
+        ]
+        fake_tasks: list[tuple[str, str, int, list[dict[str, Any]]]] = [
+            ("song-1.svg", "song-1", 1400, staffs)
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            flat = root / "flat"
+            flat.mkdir()
+
+            # Existing PNG for id=0 (even when pitches changed in new tokens)
+            (flat / "song-1-1.png").write_bytes(b"png")
+            (flat / "song-1-1.tokens").write_text(
+                "clef_G2 _ _ _ _ upper\nnote_4 C4 _ _ _ upper\n",
+                encoding="utf-8",
+            )
+            # PNG for id=1 which was filtered out of staffs -> not in index
+            (flat / "song-1-2.png").write_bytes(b"png")
+            # No PNG for id=2 -> skipped
+
+            with (
+                mock.patch.object(convert_pdmx_native_mod, "git_root", root),
+                mock.patch(
+                    "training.omr_datasets.convert_pdmx_native.multiprocessing.Pool",
+                    side_effect=lambda processes, maxtasksperchild=None: ThreadPool(processes),
+                ),
+                mock.patch.object(
+                    convert_pdmx_native_mod,
+                    "_extract_file_pages",
+                    return_value=(fake_tasks, Counter()),
+                ),
+                mock.patch.object(
+                    convert_pdmx_native_mod,
+                    "_prepare_page",
+                    side_effect=AssertionError("_prepare_page should not be called"),
+                ),
+                mock.patch.object(
+                    convert_pdmx_native_mod,
+                    "extract_segnet",
+                    side_effect=AssertionError("extract_segnet should not be called"),
+                ),
+                mock.patch.object(
+                    convert_pdmx_native_mod,
+                    "_finish_page",
+                    side_effect=AssertionError("_finish_page should not be called"),
+                ),
+            ):
+                lines, _, total = convert_pdmx_native_mod.process_musicxml_files(
+                    [Path("song.musicxml")], flat, use_gpu=False, workers=2, only_tokens=True
+                )
+
+            self.assertEqual(total, 1)
+            self.assertEqual(lines, ["flat/song-1-1.png,flat/song-1-1.tokens"])
+            self.assertEqual(
+                (flat / "song-1-1.tokens").read_text(encoding="utf-8"), staffs[0]["tokens"]
+            )
+            self.assertFalse((flat / "song-1-3.tokens").exists())
 
     def test_parse_candidate_enforces_max_bars(self) -> None:
         base_row = {

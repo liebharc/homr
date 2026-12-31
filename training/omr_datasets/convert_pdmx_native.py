@@ -378,7 +378,7 @@ def _finish_page(
 
             matched_keys.add(match)
 
-            name = f"{page_stem}-{n}"
+            name = f"{page_stem}-{int(gt['id']) + 1}"
             out_png, out_tokens = out_flat_dir / f"{name}.png", out_flat_dir / f"{name}.tokens"
             cv2.imwrite(str(out_png), crop)
             out_tokens.write_text(gt["tokens"], encoding="utf-8")
@@ -387,19 +387,41 @@ def _finish_page(
     return lines, dropped
 
 
+def _rewrite_tokens_only(
+    page_tasks: list[PageTask],
+    out_flat_dir: Path,
+) -> list[str]:
+    """Rewrites `.tokens` files for already-generated staff PNGs without running SegNet."""
+    all_lines: list[str] = []
+    for _svg_path, page_stem, _render_width, page_staffs in page_tasks:
+        for gt in page_staffs:
+            name = f"{page_stem}-{int(gt['id']) + 1}"
+            out_png = out_flat_dir / f"{name}.png"
+            if not out_png.exists():
+                continue
+            out_tokens = out_flat_dir / f"{name}.tokens"
+            out_tokens.write_text(gt["tokens"], encoding="utf-8")
+            all_lines.append(f"{out_png.relative_to(git_root)},{out_tokens.relative_to(git_root)}")
+    return all_lines
+
+
 def process_musicxml_files(
     music_xml_files: list[Path],
     out_flat_dir: Path,
     use_gpu: bool,
     workers: int,
     debug_dir: Path | None = None,
+    only_tokens: bool = False,
 ) -> tuple[list[str], Counter[str], int]:
     """Runs 1 shared SegNet session in the main process with `workers` CPU worker processes."""
     segnet_gpu = use_gpu and (cuda_available() or rocm_available() or coreml_available())
-    eprint(
-        f"Processing {len(music_xml_files)} files with 1 SegNet session "
-        f"(gpu={segnet_gpu}) + {workers} CPU workers"
-    )
+    if only_tokens:
+        eprint(f"Rewriting tokens for {len(music_xml_files)} files with {workers} CPU workers")
+    else:
+        eprint(
+            f"Processing {len(music_xml_files)} files with 1 SegNet session "
+            f"(gpu={segnet_gpu}) + {workers} CPU workers"
+        )
 
     os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
     all_lines: list[str] = []
@@ -412,6 +434,10 @@ def process_musicxml_files(
             page_tasks.extend(tasks)
             total_dropped.update(dropped)
         eprint(f"Extracted {len(page_tasks)} pages from {len(music_xml_files)} files")
+
+        if only_tokens:
+            all_lines = _rewrite_tokens_only(page_tasks, out_flat_dir)
+            return all_lines, total_dropped, len(page_tasks)
 
         task_iter = iter(page_tasks)
         tasks_exhausted = False
@@ -503,12 +529,13 @@ def convert_pdmx_native(
     use_gpu: bool = True,
     workers: int = DEFAULT_WORKERS,
     debug: bool = False,
+    only_tokens: bool = False,
 ) -> None:
     ensure_pdmx_downloaded()
     os.makedirs(rendered_scores, exist_ok=True)
     os.makedirs(flat_pdmx_native, exist_ok=True)
     debug_dir: Path | None = None
-    if debug:
+    if debug and not only_tokens:
         os.makedirs(augment_debug, exist_ok=True)
         debug_dir = Path(augment_debug)
 
@@ -520,7 +547,8 @@ def convert_pdmx_native(
     excluded_paths = [*used_by_pdmx, *(Path(piece) for piece in SKIP_PIECES)]
     mxl_paths = load_complex_pdmx_paths(limit=target_files, exclude=excluded_paths)
     selected_stems = {path.stem for path in mxl_paths}
-    create_musicxml_and_svg_files_from_mxl(mxl_paths, rendered_scores)
+    if not only_tokens:
+        create_musicxml_and_svg_files_from_mxl(mxl_paths, rendered_scores)
     music_xml_files = [
         path
         for path in sorted(Path(rendered_scores).rglob("*.musicxml"))
@@ -533,6 +561,7 @@ def convert_pdmx_native(
         use_gpu=use_gpu,
         workers=workers,
         debug_dir=debug_dir,
+        only_tokens=only_tokens,
     )
     Path(pdmx_native_train_index).write_text(
         "".join(f"{line}\n" for line in sorted(all_lines)), encoding="utf-8"
@@ -548,12 +577,14 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--only-tokens", action="store_true")
     args = parser.parse_args()
     convert_pdmx_native(
         target_files=args.limit,
         use_gpu=not args.cpu,
         workers=args.workers,
         debug=args.debug,
+        only_tokens=args.only_tokens,
     )
 
 
