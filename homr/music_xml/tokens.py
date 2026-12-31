@@ -94,6 +94,7 @@ class SymbolChord:
 def group_into_chords(voice: list[EncodedSymbol]) -> list[SymbolChord]:
     """Groups with their start times."""
     groups = split_mixed_chords([SymbolChord(s) for s in sort_token_chords(voice)])
+    _mark_tremolo_pairs(groups)
     _set_start_times(groups)
     _shorten_measures(groups)
     return groups
@@ -108,9 +109,27 @@ def _measures(groups: list[SymbolChord]) -> list[list[SymbolChord]]:
     return measures
 
 
-def _end(groups: list[SymbolChord]) -> Fraction:
+def _whole_bar_rests(measure: list[SymbolChord]) -> set[int]:
+    """
+    The ids of the whole and double whole rests which are alone in their position. They fill
+    the measure in any meter, so they don't tell its length.
+    """
+    by_position: dict[str, list[EncodedSymbol]] = defaultdict(list)
+    for group in measure:
+        for symbol in group.timed():
+            by_position[symbol.position].append(symbol)
+    return {
+        id(symbols[0])
+        for symbols in by_position.values()
+        if len(symbols) == 1 and symbols[0].rhythm in ("rest_1", "rest_0")
+    }
+
+
+def _end(measure: list[SymbolChord]) -> Fraction:
+    """The end of the last note or rest, 0 if the measure has only whole-bar rests."""
+    whole_bar_rests = _whole_bar_rests(measure)
     return max(
-        (g.start + length(s) for g in groups if g.is_notes() for s in g.timed()),
+        (g.start + length(s) for g in measure for s in g.timed() if id(s) not in whole_bar_rests),
         default=Fraction(0),
     )
 
@@ -133,12 +152,36 @@ def _shorten_measures(groups: list[SymbolChord]) -> None:
             _find_overlaps(measure, expected)
 
 
+def _mark_tremolo_pairs(groups: list[SymbolChord]) -> None:
+    """The notes from a tremoloStart to the tremoloStop of its position."""
+    started: dict[str, tuple[SymbolChord, str]] = {}
+    for group in groups:
+        if group.is_barline():
+            started = {}
+        for symbol in group.timed():
+            marks = symbol.articulation.split("_")
+            if "tremoloStop" in marks and symbol.position in started:
+                first, rhythm = started.pop(symbol.position)
+                if rhythm == symbol.rhythm:
+                    _write_as_tremolo(first, "start", symbol.position, rhythm)
+                    _write_as_tremolo(group, "stop", symbol.position, rhythm)
+            elif "tremoloStart" in marks:
+                started[symbol.position] = (group, symbol.rhythm)
+
+
+def _write_as_tremolo(group: SymbolChord, side: str, position: str, rhythm: str) -> None:
+    group.symbols = [
+        TremoloNote(s, side) if (s.position, s.rhythm) == (position, rhythm) else s
+        for s in group.symbols
+    ]
+
+
 def _find_tremolo_pairs(measure: list[SymbolChord], expected: Fraction) -> None:
     """
-    The tokens don't tell a tremolo between two notes from two single ones. Both notes are
+    Older models don't tell a tremolo between two notes from two single ones. Both notes are
     written with the length of the pair, so a measure with such pairs is too long.
     """
-    if not any("tremolo" in s.articulation for group in measure for s in group.symbols):
+    if not any(_has_tremolo(s) for group in measure for s in group.symbols):
         return
     end = _end(measure)
     written = [group.symbols for group in measure]
@@ -151,11 +194,15 @@ def _find_tremolo_pairs(measure: list[SymbolChord], expected: Fraction) -> None:
         _set_start_times(measure)
 
 
+def _has_tremolo(symbol: EncodedSymbol) -> bool:
+    return "tremolo" in symbol.articulation.split("_")
+
+
 def _pair_tremolos(measure: list[SymbolChord], is_lower: bool) -> None:
     first: tuple[SymbolChord, str] | None = None
     for group in measure:
         notes = [s for s in group.timed() if is_lower_position(s.position) == is_lower]
-        tremolo = next((s for s in notes if "tremolo" in s.articulation), None)
+        tremolo = next((s for s in notes if _has_tremolo(s)), None)
         if tremolo is None:
             first = None if notes else first
         elif first is None or first[1] != tremolo.rhythm:
@@ -278,6 +325,7 @@ def division_and_measure_lengths(
     segments: list[list[Fraction]] = [[]]
     leading: list[Fraction] = []
     has_time_signature = False
+    whole_bar_rests = {i for measure in _measures(groups) for i in _whole_bar_rests(measure)}
     end = Fraction(0)
     for group in groups:
         if group.rhythm.startswith("timeSignature"):
@@ -294,7 +342,8 @@ def division_and_measure_lengths(
                 segments[-1].append(end)
             end = Fraction(0)
         elif group.is_notes():
-            end = max([end, *(group.start + length(s) for s in group.timed())])
+            ends = [group.start + length(s) for s in group.timed() if id(s) not in whole_bar_rests]
+            end = max([end, *ends])
     if end > 0:
         segments[-1].append(end)
     all_measures = [d for segment in segments for d in segment]

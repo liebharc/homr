@@ -12,13 +12,20 @@ from homr.transformer.configs import Config, default_config
 from homr.transformer.vocabulary import Vocabulary
 from homr.type_definitions import NDArray
 from training.transformer.image_utils import (
+    add_white_margin,
     distort_image,
+    distort_native_image,
     ndarray_to_tensor,
     pad_to_3_dims,
     prepare_for_tensor,
     random_staff_crop,
     read_crop_info,
     read_image_to_ndarray,
+)
+from training.transformer.pieces import (
+    is_grandstaff_image,
+    is_native_image,
+    split_by_piece,
 )
 from training.transformer.training_vocabulary import (
     DecoderBranches,
@@ -33,7 +40,8 @@ git_root = os.path.join(script_location, "..", "..")
 
 label_names = ["rhythms", "positions", "lifts", "pitchs", "articulations", "slurs"]
 
-MAX_ALLOWED_LEDGER_LINES = 5
+# Covers the lowest note of a piano (A0) in the bass clef
+MAX_ALLOWED_LEDGER_LINES = 6
 
 
 class DataLoader:
@@ -120,10 +128,16 @@ class DataLoader:
             random.seed(idx)
             np.random.seed(idx)
 
-        crop_info = read_crop_info(sample_filepath)
-        if crop_info is not None:
-            img = random_staff_crop(img, crop_info)
-        img = distort_image(img, allow_occlusions=not self.is_validation)
+        if is_native_image(entry["image"]):
+            if not self.is_validation:
+                img = distort_native_image(img)
+        else:
+            crop_info = read_crop_info(sample_filepath)
+            if crop_info is not None:
+                img = random_staff_crop(img, crop_info)
+            elif is_grandstaff_image(entry["image"]):
+                img = add_white_margin(img)
+            img = distort_image(img, allow_occlusions=not self.is_validation)
         img = add_image_into_tr_omr_canvas(img)
 
         if self.is_validation:
@@ -135,8 +149,8 @@ class DataLoader:
 
 def _filter_valid_samples(samples: list[str]) -> list[str]:
     # Filter out samples whose notes require more than the allowed number of ledger lines.
-    # MuseScore in these cases might decide to change the clef and then we get a mismatch
-    # between what is visible on the image and the ground truth
+    # Many ledger lines can mean that the clef on the image isn't the one in the ground truth.
+    # The conversion checks this only for images from MuseScore, see notehead_check.py
     valid_samples: list[str] = []
     filter_count = 0
     too_long_count = 0
@@ -165,9 +179,7 @@ def load_dataset(
     validation_cache_dir: str | None = None,
 ) -> dict[str, Any]:
     samples = _filter_valid_samples(samples)
-    val_idx = int(len(samples) * val_split)
-    training_list = samples[val_idx:]
-    validation_list = samples[:val_idx]
+    training_list, validation_list = split_by_piece(samples, val_split)
 
     eprint(
         "Training with "

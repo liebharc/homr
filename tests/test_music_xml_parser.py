@@ -969,6 +969,138 @@ note_2 D5 _ _ _ upper&note_2 D3 _ _ _ lower
 barline . . . . ."""
         self.assertEqual(token_str, expected)
 
+    def test_pre_note_symbols_are_not_chorded_across_kinds(self) -> None:
+        """
+        Volta starts, dynamics, octave shifts, and grace notes at the same beat
+        must never be chorded together and must always appear in a fixed canonical
+        order regardless of XML order (voltaStart -> dynamic -> octaveShift -> grace).
+        """
+        self.maxDiff = None
+        example = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>1</beats><beat-type>4</beat-type></time>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <barline location="left">
+        <ending number="1" type="start"/>
+      </barline>
+      <direction placement="above">
+        <direction-type><octave-shift type="down" size="8"/></direction-type>
+        <staff>1</staff>
+      </direction>
+      <direction placement="below">
+        <direction-type><dynamics><mf/></dynamics></direction-type>
+        <staff>1</staff>
+      </direction>
+      <note>
+        <grace/>
+        <pitch><step>C</step><octave>6</octave></pitch>
+        <voice>1</voice><type>eighth</type><staff>1</staff>
+      </note>
+      <note>
+        <pitch><step>D</step><octave>6</octave></pitch>
+        <duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff>
+      </note>
+    </measure>
+    <measure number="2">
+      <direction placement="below">
+        <direction-type><dynamics><f/></dynamics></direction-type>
+        <staff>1</staff>
+      </direction>
+      <direction placement="above">
+        <direction-type><octave-shift type="stop" size="8"/></direction-type>
+        <staff>1</staff>
+      </direction>
+      <note>
+        <grace/>
+        <pitch><step>E</step><octave>5</octave></pitch>
+        <voice>1</voice><type>eighth</type><staff>1</staff>
+      </note>
+      <note>
+        <pitch><step>F</step><octave>5</octave></pitch>
+        <duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+        tokens = music_xml_string_to_tokens(example)
+        flat_list = [x for xxs in tokens for xs in xxs for x in xs]
+        expected = """clef_G2 _ _ _ _ upper
+keySignature_0 . . . . .
+timeSignature/4 . . . . .
+voltaStart . . . . .
+dynamic_mf _ _ _ _ upper
+octaveShift_8va _ _ _ _ upper
+note_8G C5 _ _ _ upper
+note_4 D5 _ _ _ upper
+barline . . . . .
+dynamic_f _ _ _ _ upper
+octaveShiftStop _ _ _ _ upper
+note_8G E5 _ _ _ upper
+note_4 F5 _ _ _ upper
+barline . . . . ."""
+        self.assertEqual(token_lines_to_str(flat_list), expected)
+
+    def test_octave_shift_ends_before_the_final_repeat(self) -> None:
+        example = """<score-partwise version="4.0"><part id="P1"><measure number="1">
+      <attributes><divisions>4</divisions><clef><sign>G</sign><line>2</line></clef></attributes>
+      <direction><direction-type><octave-shift type="down" size="8"/></direction-type></direction>
+      <note><pitch><step>D</step><octave>6</octave></pitch>
+        <duration>4</duration><voice>1</voice><type>quarter</type></note>
+      <direction><direction-type><octave-shift type="stop" size="8"/></direction-type></direction>
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure></part></score-partwise>"""
+        measure = music_xml_string_to_tokens(example)[0][0]
+        self.assertEqual(
+            [symbol.rhythm for symbol in measure],
+            ["clef_G2", "octaveShift_8va", "note_4", "octaveShiftStop", "repeatEnd"],
+        )
+
+    def test_grand_staff_dynamics_placement(self) -> None:
+        """
+        On a grand staff, a dynamic on staff 2 with placement="above" is engraved
+        between the two staves — visually identical to staff 1 with placement="below"
+        (e.g. QmWhYLo8JPz5PYpH3fsTGqwMyurmx3PyASN8p7UqaViVqo, bar 1 vs bar 5) — so
+        it should be canonicalized to `upper`. A dynamic on staff 2 with
+        placement="below" sits under the lower staff and keeps `lower`.
+        """
+        self.maxDiff = None
+        right = (
+            '<direction placement="below">'
+            "<direction-type><dynamics><ff/></dynamics></direction-type>"
+            "<staff>1</staff>"
+            "</direction>"
+            + self._eighth("C", 5, 1)
+            + self._eighth("D", 5, 1)
+            + self._eighth("E", 5, 1)
+            + self._eighth("F", 5, 1)
+        )
+        left = (
+            self._eighth("C", 3, 2) + '<direction placement="above">'
+            "<direction-type><dynamics><f/></dynamics></direction-type>"
+            "<staff>2</staff>"
+            "</direction>" + self._eighth("D", 3, 2) + '<direction placement="below">'
+            "<direction-type><dynamics><p/></dynamics></direction-type>"
+            "<staff>2</staff>"
+            "</direction>" + self._eighth("E", 3, 2) + self._eighth("F", 3, 2)
+        )
+        tokens = self._grand_staff_bar(right, left)
+        dynamics = [line for line in tokens.splitlines() if line.startswith("dynamic_")]
+        self.assertEqual(
+            dynamics,
+            [
+                "dynamic_ff _ _ _ _ upper",
+                "dynamic_f _ _ _ _ upper",
+                "dynamic_p _ _ _ _ lower",
+            ],
+        )
+
     def test_benchmarks_ignore_octave_shifts(self) -> None:
         example = """<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">

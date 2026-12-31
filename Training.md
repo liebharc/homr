@@ -53,6 +53,7 @@ Download the datasets and convert them to the format required for training:
 Some checks:
 
 - `training/transformer/training_vocabulary.py`: Check that the vocabulary is complete
+- `validation/label_round_trip.py`: Draws scores before and after the trip through the tokens and lists the symbols which differ. Run it after changes to the MusicXML parser, the tokens or the generator.
 - `training/validate_music_xml_conversion.py`: Can be used to test changes in MusicXML parsing and generation
 - `training/validate_music_xml_conversion.py`: Visualize datasets; takes one of `datasets/*/index.txt` as an argument
 

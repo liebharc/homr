@@ -1183,7 +1183,8 @@ barline . . . . ."""
         lower_clefs = [
             c.findtext("sign") for c in _first_measure(xml).iter("clef") if c.get("number") == "2"
         ]
-        self.assertEqual(lower_clefs, ["F", "G"])
+        # Of two clefs at the same time only the last one is written
+        self.assertEqual(lower_clefs, ["G"])
         self.assertEqual(sorted(name for _, name, _ in _onsets(xml)), ["C5", "E4"])
 
     def test_repeat_joined_to_a_chord_of_notes_is_kept(self) -> None:

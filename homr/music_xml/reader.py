@@ -132,7 +132,7 @@ class _MeasureReader:
             self.measure.items.append(m.Key(fifths, int(number) if number else None, self.time))
         for time in xml.findall("time"):
             beats, beat_type = _text(time.find("beats")), _text(time.find("beat-type"))
-            self.measure.items.append(m.Time(beats, beat_type, self.time))
+            self.measure.items.append(m.Time(beats, beat_type, self.time, not _visible(time)))
         for details in xml.findall("staff-details"):
             staff = int(details.get("number", "1"))
             self.measure.items.append(m.StaffDetails(staff, _visible(details), self.time))
@@ -153,16 +153,16 @@ class _MeasureReader:
 
     def direction(self, xml: ET.Element) -> None:
         staff = _int(xml.find("staff"), 1)
+        placement = xml.get("placement", "")
         for direction_type in xml.findall("direction-type"):
             for shift in direction_type.findall("octave-shift"):
                 size = int(shift.get("size", "8"))
-                placement = xml.get("placement", "")
                 item = m.OctaveShift(staff, shift.get("type", ""), placement, self.time, size)
                 self.measure.items.append(item)
             for dynamics in direction_type.findall("dynamics"):
                 if _visible(dynamics):
                     marks = [(child.tag, child.text) for child in dynamics]
-                    self.measure.items.append(m.Dynamics(staff, marks, self.time))
+                    self.measure.items.append(m.Dynamics(staff, marks, self.time, placement))
 
 
 def _measure_number(xml: ET.Element) -> int:

@@ -5,7 +5,7 @@ from pathlib import Path
 from training.omr_datasets.verovio_staffs import (
     VEROVIO_SHARE_GRAND_STAFF,
     VEROVIO_SHARE_SINGLE_STAFF,
-    _misplaced_clefs,
+    _clefs_between_notes,
     choose_parts,
     clef_changes_within_measures,
     fill_voices,
@@ -83,7 +83,13 @@ def test_clef_changes_within_measures() -> None:
     assert clef_changes_within_measures(root) == {(0, 0): 1}
 
 
-def test_misplaced_clefs() -> None:
+def test_clef_after_the_last_note_is_not_between_notes() -> None:
+    clef = '<attributes><clef number="1"><sign>F</sign><line>4</line></clef></attributes>'
+    root = ET.fromstring(_score(_note("C", 4, 1) + _note("D", 4, 1) + clef))
+    assert clef_changes_within_measures(root) == {}
+
+
+def test_clefs_between_notes() -> None:
     svg = """<g xmlns="http://www.w3.org/2000/svg" class="staff">
       <g class="layer">
         <g class="note"><use transform="translate(100, 0)"/></g>
@@ -95,7 +101,7 @@ def test_misplaced_clefs() -> None:
       </g>
       <g class="layer"><g class="clef"><use transform="translate(400, 0)"/></g></g>
     </g>"""
-    assert _misplaced_clefs(ET.fromstring(svg)) == 1
+    assert _clefs_between_notes(ET.fromstring(svg)) == 1
 
 
 def test_render_finds_bars_and_staves(tmp_path: Path) -> None:

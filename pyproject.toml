@@ -64,6 +64,7 @@ dev = [
   "pyvips >= 3.1.1, < 4",
   "musicdiff >= 5.2, < 6",
   "datasets >= 5.0.0, < 6",
+  "brotli >= 1.1, < 2",
 ]
 docs = [
   "sphinx == 7.3.7",

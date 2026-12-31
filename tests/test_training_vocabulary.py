@@ -80,3 +80,12 @@ class TestTrainingVocabulary(unittest.TestCase):
         # Upper anchor is clef_G2 (B4) and lower anchor is clef_F4 (D3).
         # C6 is 2 ledger lines above the treble staff and C4 is 1 ledger line above the bass staff.
         self.assertEqual(max_ledger_lines(tokens), 2)
+
+    def test_max_ledger_lines_in_the_bass_clef(self) -> None:
+        # A note in the space below a ledger line has the same number of ledger lines
+        expected = {"G2": 0, "F2": 0, "E2": 1, "D2": 1, "C2": 2, "C1": 5, "B0": 6, "A0": 6}
+        actual = {
+            pitch: max_ledger_lines([EncodedSymbol("note_4", pitch, ".", "_", ".", "lower")])
+            for pitch in expected
+        }
+        self.assertEqual(actual, expected)

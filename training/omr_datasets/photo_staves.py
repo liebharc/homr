@@ -26,6 +26,7 @@ from training.omr_datasets.convert_lieder import (
     _count_staffs,
     contains_only_supported_clefs,
     git_root,
+    remove_voltas,
 )
 from training.omr_datasets.music_xml_parser import music_xml_file_to_tokens
 from training.omr_datasets.photo_look import Look, field, filled
@@ -64,6 +65,8 @@ def answers(
         for i, system in enumerate(systems):
             for part, cutter in enumerate(cutters):
                 symbols = cutter.extract_measures(system["bars"])
+                if sum(staves[:part]) not in system["voltas"]:
+                    symbols = remove_voltas(symbols)
                 result[i, part] = (
                     token_lines_to_str(strip_naturals(symbols))
                     if contains_only_supported_clefs(symbols)
@@ -109,6 +112,11 @@ def match_staff(
         ):
             match = key
     return match
+
+
+def same_kind(is_grandstaff: bool, staves: int) -> bool:
+    """Whether the found staff shows all staves of the part it was matched to."""
+    return is_grandstaff == (staves > 1)
 
 
 def too_blurry(sigma: float, spacing: float, limit: float = BLUR_LIMIT) -> bool:
@@ -198,6 +206,9 @@ def cut_page(
             match = match_staff((ends[0], ends[1], ends[2]), drawn)  # type: ignore[arg-type]
             if match is None:
                 dropped["ends not on a drawn staff"] += 1
+                continue
+            if not same_kind(staff.is_grandstaff, staves[match[1]]):
+                dropped["one staff of a grand staff, or two parts as one"] += 1
                 continue
             text = tokens[match]
             if text is None:

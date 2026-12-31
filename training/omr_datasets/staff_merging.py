@@ -40,6 +40,7 @@ def merge_upper_and_lower_staff(voices: list[list[EncodedSymbolWithPos]]) -> lis
     for key in sorted(positions):
         result.extend(create_chord_over_two_staffs(positions[key]))
 
+    _move_ending_barline_to_the_end(result)
     if (
         len(result) > 0
         and "barline" not in result[-1].rhythm
@@ -52,11 +53,23 @@ def merge_upper_and_lower_staff(voices: list[list[EncodedSymbolWithPos]]) -> lis
     return result
 
 
+def _move_ending_barline_to_the_end(symbols: list[EncodedSymbol]) -> None:
+    """Octave shifts and dynamics at the end of a measure come before its barline."""
+    index = len(symbols) - 1
+    while index >= 0 and symbols[index].rhythm.startswith(("octaveShift", "dynamic", "chord")):
+        index -= 1
+    if index >= 0 and ("barline" in symbols[index].rhythm or "repeatEnd" in symbols[index].rhythm):
+        symbols.append(symbols.pop(index))
+
+
 def create_chord_over_two_staffs(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]:
     barlines = []
     key = []
     time = []
     clef = []
+    voltas = []
+    dynamics = []
+    octave_shifts = []
     notes_or_rests = []
     for symbol in symbols:
         rhythm = symbol.rhythm
@@ -71,21 +84,28 @@ def create_chord_over_two_staffs(symbols: list[EncodedSymbol]) -> list[EncodedSy
                 time.append(symbol)
         elif rhythm.startswith("clef"):
             clef.append(symbol)
+        elif rhythm.startswith("volta"):
+            if symbol not in voltas:
+                voltas.append(symbol)
+        elif rhythm.startswith("dynamic"):
+            dynamics.append(symbol)
+        elif rhythm.startswith("octaveShift"):
+            octave_shifts.append(symbol)
         else:
             notes_or_rests.append(symbol)
     result = []
     result.extend(barlines)
-    for i, symbol in enumerate(clef):
-        is_first = i == 0
-        if not is_first:
-            result.append(EncodedSymbol("chord"))
-        result.append(symbol)
+    for group in (clef,):
+        for i, symbol in enumerate(group):
+            if i > 0:
+                result.append(EncodedSymbol("chord"))
+            result.append(symbol)
     result.extend(key)
     result.extend(time)
-
-    for i, symbol in enumerate(notes_or_rests):
-        is_first = i == 0
-        if not is_first:
-            result.append(EncodedSymbol("chord"))
-        result.append(symbol)
+    result.extend(voltas)
+    for group in (dynamics, octave_shifts, notes_or_rests):
+        for i, symbol in enumerate(group):
+            if i > 0:
+                result.append(EncodedSymbol("chord"))
+            result.append(symbol)
     return result

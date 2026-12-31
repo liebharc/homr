@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import multiprocessing
@@ -5,9 +6,11 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,13 +33,16 @@ from training.omr_datasets.musescore_svg import (
     get_position_from_multiple_svg_files,
 )
 from training.omr_datasets.music_xml_parser import (
+    AfterBarlineClef,
     Measure,
     music_xml_file_to_tokens,
     normalize_barlines_and_repeats,
 )
+from training.omr_datasets.notehead_check import Noteheads
 from training.omr_datasets.verovio_staffs import (
     choose_parts,
     has_multi_measure_rests,
+    has_two_clefs_at_once,
     split_into_staffs,
 )
 from training.transformer.image_utils import crop_info_path
@@ -145,7 +151,6 @@ def copy_mxl_files(paths: list[Path], dest: str) -> list[str]:
 def create_formats(
     source_file: str,
     formats: list[str],
-    style_file: str | None = None,
     ending: str = ".mscx",
 ) -> list[dict[str, str]]:
     jobs: list[dict[str, str]] = []
@@ -184,8 +189,6 @@ def create_formats(
             "in": source_file,
             "out": out_name,
         }
-        if style_file is not None:
-            job["style"] = style_file
         jobs.append(job)
     return jobs
 
@@ -313,66 +316,100 @@ def _reset_note_positions(mscx_file: str) -> None:
             f.write(new_content)
 
 
-def _create_musicxml_and_svg_files() -> None:
-    dest = os.path.join(lieder, "rendered_scores")
-    os.makedirs(dest, exist_ok=True)
-    copy_all_mscx_files(os.path.join(lieder, "scores"), dest)
+def musescore_env() -> dict[str, str]:
+    """No need to run the GUI, so MuseScore can use the offscreen backend."""
+    return {
+        **os.environ,
+        "QT_QUICK_BACKEND": "software",
+        "QT_QPA_PLATFORM": "offscreen",
+        "MU_QT_QPA_PLATFORM": "offscreen",
+    }
 
-    mscx_files = list(Path(dest).rglob("*.mscx"))
 
-    MuseScore = os.path.join(dataset_root, "MuseScore")
+_MUSESCORE_RUN_ENV = "HOMR_MUSESCORE_RUN"
 
-    _ensure_music_font_style_files()
 
-    all_jobs = []
-
-    for file in mscx_files:
-        _make_staff_visible(str(file))
-        _reset_note_positions(str(file))
-        style_file = _music_font_style_file(_music_font_for_file(str(file)))
-        jobs = create_formats(str(file), ["musicxml", "svg"], style_file)
-        all_jobs.extend(jobs)
-
-    if len(all_jobs) == 0:
-        eprint("All musicxml were already created, going on with the next step")
+def _kill_tagged_descendants(run_tag: str) -> None:
+    """
+    MuseScore 4's bundled crashpad_handler detaches via setsid() when mscore4portable
+    crashes (e.g. segfault or divide error) and can stay alive leaking gigabytes of RAM
+    until the kernel OOM-kills processes. Tagging each MuseScore invocation with a unique
+    env var lets us surgically kill any surviving descendants of that run.
+    """
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
         return
+    needle = f"{_MUSESCORE_RUN_ENV}={run_tag}".encode()
+    my_pid = os.getpid()
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == my_pid:
+            continue
+        try:
+            environ = (entry / "environ").read_bytes()
+        except OSError:
+            continue
+        if needle in environ.split(b"\0"):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
 
+
+def _job_output_exists(job: dict[str, str]) -> bool:
+    out_name = job["out"]
+    root, ext = os.path.splitext(out_name)
+    out_name_alt = f"{root}-1{ext}"
+    return os.path.exists(out_name) or os.path.exists(out_name_alt)
+
+
+def _run_musescore(all_jobs: list[tuple[str, dict[str, str]]]) -> None:
+    """
+    Runs (style file, job) pairs. MuseScore ignores a style inside a job file and takes only
+    one with -S, so each batch has a single style.
+    """
     eprint("Starting with", len(all_jobs), "jobs")
+
+    def run(style_file: str, jobs: list[dict[str, str]]) -> bool:
+        with open("job.json", "w") as f:
+            json.dump(jobs, f)
+        run_tag = f"{os.getpid()}-{uuid.uuid4().hex}"
+        try:
+            result = subprocess.run(  # noqa: S603
+                [musescore_path, "--force", "-S", style_file, "-j", "job.json"],
+                env={**musescore_env(), _MUSESCORE_RUN_ENV: run_tag},
+                check=False,
+            )
+        finally:
+            _kill_tagged_descendants(run_tag)
+            os.remove("job.json")
+        return result.returncode == 0
 
     BATCH_SIZE = 50
     failed_files: list[str] = []
 
-    batches = [all_jobs[i : i + BATCH_SIZE] for i in range(0, len(all_jobs), BATCH_SIZE)]
+    jobs_by_style: dict[str, list[dict[str, str]]] = {}
+    for style_file, job in all_jobs:
+        jobs_by_style.setdefault(style_file, []).append(job)
+    batches = [
+        (style_file, jobs[i : i + BATCH_SIZE])
+        for style_file, jobs in jobs_by_style.items()
+        for i in range(0, len(jobs), BATCH_SIZE)
+    ]
 
-    for batch_idx, batch in enumerate(batches):
+    for batch_idx, (style_file, batch) in enumerate(batches):
         eprint(f"Processing batch {batch_idx + 1}/{len(batches)} ({len(batch)} jobs)")
-
-        with open("job.json", "w") as f:
-            json.dump(batch, f)
-
-        if os.system(MuseScore + " --force -j job.json") == 0:  # noqa: S605
-            os.remove("job.json")
+        if run(style_file, batch):
             continue
 
-        env = os.environ.copy()
-        # No need to run GUI, so we can use offscreen backend
-        env["QT_QUICK_BACKEND"] = "software"
-        env["QT_QPA_PLATFORM"] = "offscreen"
-
-        # Batch failed - retry each job individually
+        # Batch failed - retry the remaining jobs individually
         eprint(f"Batch {batch_idx + 1} failed, retrying individually")
-        os.remove("job.json")
-
         for job in batch:
-            with open("job.json", "w") as f:
-                json.dump([job], f)
-
-            if os.system(MuseScore + " --force -j job.json") != 0:  # noqa: S605
+            if _job_output_exists(job):
+                continue
+            if not run(style_file, [job]):
                 eprint("Failed:", job["in"])
                 failed_files.append(job["in"])
-
-            if os.path.exists("job.json"):
-                os.remove("job.json")
 
     if failed_files:
         eprint(f"\nMuseScore export finished with {len(failed_files)} failed file(s):")
@@ -380,6 +417,31 @@ def _create_musicxml_and_svg_files() -> None:
             eprint(" ", path)
     else:
         eprint("MuseScore export completed with no failures.")
+
+
+def _create_musicxml_and_svg_files() -> None:
+    dest = os.path.join(lieder, "rendered_scores")
+    os.makedirs(dest, exist_ok=True)
+    copy_all_mscx_files(os.path.join(lieder, "scores"), dest)
+
+    mscx_files = list(Path(dest).rglob("*.mscx"))
+
+    _ensure_music_font_style_files()
+
+    all_jobs: list[tuple[str, dict[str, str]]] = []
+
+    for file in mscx_files:
+        _make_staff_visible(str(file))
+        _reset_note_positions(str(file))
+        style_file = _music_font_style_file(_music_font_for_file(str(file)))
+        jobs = create_formats(str(file), ["musicxml", "svg"])
+        all_jobs.extend((style_file, job) for job in jobs)
+
+    if len(all_jobs) == 0:
+        eprint("All musicxml were already created, going on with the next step")
+        return
+
+    _run_musescore(all_jobs)
 
 
 def create_musicxml_and_svg_files_from_mxl(paths: list[Path], dest: str) -> None:
@@ -391,64 +453,20 @@ def create_musicxml_and_svg_files_from_mxl(paths: list[Path], dest: str) -> None
     if len(paths) != len(mxl_paths):
         eprint(f"Copying unsuccessful: Copied {len(mxl_paths)} files but expected {len(paths)}")
 
-    MuseScore = os.path.join(dataset_root, "MuseScore")
-
     _ensure_music_font_style_files()
 
-    all_jobs = []
+    all_jobs: list[tuple[str, dict[str, str]]] = []
 
     for file in mxl_paths:
         style_file = _music_font_style_file(_music_font_for_file(str(file)))
-        jobs = create_formats(str(file), ["musicxml", "svg"], style_file, ".mxl")
-        all_jobs.extend(jobs)
+        jobs = create_formats(str(file), ["musicxml", "svg"], ".mxl")
+        all_jobs.extend((style_file, job) for job in jobs)
 
     if len(all_jobs) == 0:
         eprint("All musicxml were already created, going on with the next step")
         return
 
-    eprint("Starting with", len(all_jobs), "jobs")
-
-    BATCH_SIZE = 50
-    failed_files: list[str] = []
-
-    batches = [all_jobs[i : i + BATCH_SIZE] for i in range(0, len(all_jobs), BATCH_SIZE)]
-
-    for batch_idx, batch in enumerate(batches):
-        eprint(f"Processing batch {batch_idx + 1}/{len(batches)} ({len(batch)} jobs)")
-
-        with open("job.json", "w") as f:
-            json.dump(batch, f)
-
-        if os.system(MuseScore + " --force -j job.json") == 0:  # noqa: S605
-            os.remove("job.json")
-            continue
-
-        env = os.environ.copy()
-        # No need to run GUI, so we can use offscreen backend
-        env["QT_QUICK_BACKEND"] = "software"
-        env["QT_QPA_PLATFORM"] = "offscreen"
-
-        # Batch failed - retry each job individually
-        eprint(f"Batch {batch_idx + 1} failed, retrying individually")
-        os.remove("job.json")
-
-        for job in batch:
-            with open("job.json", "w") as f:
-                json.dump([job], f)
-
-            if os.system(MuseScore + " --force -j job.json") != 0:  # noqa: S605
-                eprint("Failed:", job["in"])
-                failed_files.append(job["in"])
-
-            if os.path.exists("job.json"):
-                os.remove("job.json")
-
-    if failed_files:
-        eprint(f"\nMuseScore export finished with {len(failed_files)} failed file(s):")
-        for path in failed_files:
-            eprint(" ", path)
-    else:
-        eprint("MuseScore export completed with no failures.")
+    _run_musescore(all_jobs)
 
 
 def write_text_to_file(text: str, path: str) -> None:
@@ -496,8 +514,12 @@ class MeasureCutter:
             is_first_measure = i == 0
             first_measure_before_any_non_key_or_clef = is_first_measure
             measure_result: list[EncodedSymbol] = []
-            for symbol in selected_measure:
-                if "clef" in symbol.rhythm:
+            for index, symbol in enumerate(selected_measure):
+                if isinstance(symbol, AfterBarlineClef):
+                    # The line starts with the previous clef and shows this one as well
+                    self.clefs[self._position_to_staff_no(symbol)] = symbol
+                    measure_result.append(symbol)
+                elif "clef" in symbol.rhythm:
                     self.clefs[self._position_to_staff_no(symbol)] = symbol
                     if not first_measure_before_any_non_key_or_clef:
                         measure_result.append(symbol)
@@ -510,7 +532,11 @@ class MeasureCutter:
                     else:
                         key = symbol
                 elif "chord" in symbol.rhythm:
-                    if not first_measure_before_any_non_key_or_clef:
+                    joins_after_barline_clefs = all(
+                        isinstance(s, AfterBarlineClef)
+                        for s in (selected_measure[index - 1], selected_measure[index + 1])
+                    )
+                    if not first_measure_before_any_non_key_or_clef or joins_after_barline_clefs:
                         measure_result.append(symbol)
                 elif "timeSignature" in symbol.rhythm:
                     self.time = symbol
@@ -524,9 +550,9 @@ class MeasureCutter:
                         self.octave_shifts.pop(self._position_to_staff_no(symbol), None)
                     elif symbol.rhythm.startswith("octaveShift"):
                         self.octave_shifts[self._position_to_staff_no(symbol)] = symbol
-                    # A leading repeat can precede attributes in MusicXML. It
+                    # A leading repeat or volta can precede attributes in MusicXML. It
                     # must not prevent those attributes replacing inherited ones.
-                    if symbol.rhythm != "repeatStart":
+                    if symbol.rhythm not in ("repeatStart", "voltaStart"):
                         first_measure_before_any_non_key_or_clef = False
                     measure_result.append(symbol)
 
@@ -587,6 +613,14 @@ def _remove_from_chord(symbols: list[EncodedSymbol], symbol: EncodedSymbol) -> N
         del symbols[index]
 
 
+def remove_voltas(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]:
+    result = symbols.copy()
+    for symbol in symbols:
+        if symbol.rhythm.startswith("volta"):
+            _remove_from_chord(result, symbol)
+    return result
+
+
 def contains_only_supported_clefs(symbols: list[EncodedSymbol]) -> float:
     for symbol in symbols:
         if symbol.rhythm.startswith("clef_percussion") or symbol.rhythm.startswith("clef_TAB"):
@@ -624,6 +658,7 @@ def _split_file_into_staffs(  # noqa: PLR0913
         )
         pil_img = Image.open(png_file).convert("L")
         image = np.array(pil_img)
+    noteheads = Noteheads(svg_file.filename)
     # alternate through voices
     staffs: list[SvgStaff] = sorted(svg_file.staffs.copy(), key=lambda x: x.y)
     current_voice = 0
@@ -673,6 +708,12 @@ def _split_file_into_staffs(  # noqa: PLR0913
 
         if contains_only_supported_clefs(selected_measures):
             selected_measures = strip_naturals(selected_measures)
+            if not noteheads.match(
+                selected_measures, total_staff_area.line_top, total_staff_area.line_bottom
+            ):
+                eprint(staff_image_file_name, "INFO: Skipped, the image shows other notes")
+                current_voice = (current_voice + 1) % number_of_voices
+                continue
             result.append(_write_tokens(staff_image_file_name, token_file_name, selected_measures))
         current_voice = (current_voice + 1) % number_of_voices
 
@@ -699,7 +740,9 @@ def _verovio_staffs(
     """The parts which Verovio renders and their index lines, see verovio_staffs.py."""
     staves_per_part = [get_svg_voice_count(voice) for voice in voices]
     parts = choose_parts(file.stem, staves_per_part)
-    if not parts or not voices or has_multi_measure_rests(str(file)):
+    if not parts or not voices:
+        return set(), []
+    if has_multi_measure_rests(str(file)) or has_two_clefs_at_once(str(file)):
         return set(), []
     try:
         staffs = split_into_staffs(
@@ -721,7 +764,8 @@ def _leading_clefs(measure: Measure) -> list[EncodedSymbol]:
     for symbol in measure:
         if symbol.rhythm.startswith(("note", "rest")):
             break
-        if symbol.rhythm.startswith("clef"):
+        # An after-barline clef is a second clef on a staff, not a second staff
+        if symbol.rhythm.startswith("clef") and not isinstance(symbol, AfterBarlineClef):
             clefs.append(symbol)
     return clefs
 

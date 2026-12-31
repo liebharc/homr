@@ -27,6 +27,7 @@ class DecoderWrapper(torch.nn.Module):
         lifts: torch.Tensor,
         articulations: torch.Tensor,
         slurs: torch.Tensor,
+        positions: torch.Tensor,
         context: torch.Tensor,
         cache_len: torch.Tensor,
         *cache: torch.Tensor,
@@ -56,6 +57,7 @@ class DecoderWrapper(torch.nn.Module):
             lifts=lifts,
             articulations=articulations,
             slurs=slurs,
+            positions=positions,
             context=context,
             cache_len=cache_len,
             mask=None,
@@ -153,6 +155,7 @@ def convert_decoder(overwrite: bool) -> str | None:
     lifts = torch.randint(0, config.num_lift_tokens, (1, 1)).long()
     articulations = torch.randint(0, config.num_articulation_tokens, (1, 1)).long()
     slurs = torch.randint(0, config.num_slur_tokens, (1, 1)).long()
+    positions = torch.randint(0, config.num_position_tokens, (1, 1)).long()
     cache_len = torch.tensor([cache_length]).long()
     cache = kv_cache
     context = torch.randn((1, 1280, config.encoder_dim)).float()
@@ -161,7 +164,7 @@ def convert_decoder(overwrite: bool) -> str | None:
 
     torch.onnx.export(
         wrapped_model,
-        (rhythms, pitchs, lifts, articulations, slurs, context, cache_len, *cache),
+        (rhythms, pitchs, lifts, articulations, slurs, positions, context, cache_len, *cache),
         path_out,
         input_names=[
             "rhythms",
@@ -169,6 +172,7 @@ def convert_decoder(overwrite: bool) -> str | None:
             "lifts",
             "articulations",
             "slurs",
+            "positions",
             "context",
             "cache_len",
             *kv_input_names,

@@ -17,8 +17,9 @@ from numpy.typing import NDArray
 
 from training.omr_datasets.photo_look import Look, draw_ink
 from training.omr_datasets.photo_maps import FH, FLAT_MM, FW, PhotoConditions
+from training.omr_datasets.verovio_fonts import install_music_fonts
+from training.omr_datasets.verovio_staffs import DrawnSymbols, staves_with_voltas
 
-FONTS = ["Leipzig", "Bravura", "Gootville", "Leland", "Petaluma"]
 SIZES = [30, 40, 55]  # small, normal, large staves (Verovio's scale)
 DRAWN_AT = 40  # Verovio's scale for every size: the size sets the page Verovio lays out on
 # the music is drawn at this share of the width it takes on the page: 1 is never enlarged (an
@@ -66,13 +67,50 @@ def measures_from(xml: str, start: int, count: int) -> str:
                     if name == tag:
                         carried.append(copy.deepcopy(child))
             measures[start].insert(0, carried)
+            _remove_ends_without_start(measures[:start], measures[start:])
         for measure in measures[:start] + measures[start + count :]:
             part.remove(measure)
     return ET.tostring(root, encoding="unicode")
 
 
+def _tie_key(note: ET.Element, _tied: ET.Element) -> str:
+    pitch = note.find("pitch")
+    name = "" if pitch is None else "".join(e.text or "" for e in pitch)
+    return f"tied {name} {note.findtext('staff')}"
+
+
+def _slur_key(_note: ET.Element, slur: ET.Element) -> str:
+    return f"slur {slur.get('number', '1')}"
+
+
+_CURVES = {"tied": _tie_key, "slur": _slur_key}
+
+
+def _remove_ends_without_start(before: list[ET.Element], kept: list[ET.Element]) -> None:
+    """Removes the ends of the slurs and ties which began in the bars before the excerpt.
+    Verovio draws nothing for them."""
+    open_curves: set[str] = set()
+    for is_kept, measures in ((False, before), (True, kept)):
+        for note in (n for measure in measures for n in measure.iter("note")):
+            for notations in note.findall("notations"):
+                curves = [c for c in notations if c.tag in _CURVES]
+                # A note can end one curve and start the next one
+                for curve in sorted(curves, key=lambda c: c.get("type") != "stop"):
+                    key = _CURVES[curve.tag](note, curve)
+                    if curve.get("type") == "stop":
+                        if is_kept and key in open_curves:
+                            notations.remove(curve)
+                        open_curves.discard(key)
+                    elif curve.get("type") == "start":
+                        if is_kept:
+                            open_curves.discard(key)
+                        else:
+                            open_curves.add(key)
+
+
 def layout(svg: str, zoom: float, f: float, x0: float, y0: float) -> list[dict[str, Any]]:
-    """Per system: the number of bars and each staff's box in flat pixels. Verovio draws in its
+    """Per system: the number of bars, each staff's box in flat pixels and the staves with a volta
+    bracket. Verovio draws in its
     own units: the page is the viewBox, the music is shifted by the page margin."""
     width = float(re.search(r'<svg width="([\d.]+)px"', svg).group(1))  # type: ignore[union-attr]
     view = float(
@@ -93,6 +131,7 @@ def layout(svg: str, zoom: float, f: float, x0: float, y0: float) -> list[dict[s
             continue
         measures = [g for g in system if g.get("class", "").startswith("measure")]
         boxes: dict[int, list[float]] = {}
+        drawn: dict[int, DrawnSymbols] = {}
         for measure in measures:
             staffs = [g for g in measure if g.get("class") == "staff"]
             for n, staff in enumerate(staffs):
@@ -101,6 +140,8 @@ def layout(svg: str, zoom: float, f: float, x0: float, y0: float) -> list[dict[s
                     for p in staff
                     if p.tag.endswith("path")
                 ][:5]
+                heights = [a[1] for a in lines]
+                drawn.setdefault(n, DrawnSymbols((min(heights), max(heights))))
                 left, top = flat(min(a[0] for a in lines), min(a[1] for a in lines))
                 right, bottom = flat(max(a[2] for a in lines), max(a[1] for a in lines))
                 box = boxes.get(n, [left, top, right, bottom])
@@ -110,7 +151,13 @@ def layout(svg: str, zoom: float, f: float, x0: float, y0: float) -> list[dict[s
                     max(box[2], right),
                     max(box[3], bottom),
                 ]
-        systems.append({"bars": len(measures), "staffs": [boxes[n] for n in sorted(boxes)]})
+        systems.append(
+            {
+                "bars": len(measures),
+                "staffs": [boxes[n] for n in sorted(boxes)],
+                "voltas": sorted(staves_with_voltas(system, drawn)),
+            }
+        )
     return systems
 
 
@@ -151,6 +198,7 @@ def engrave_on_template(xml: str, font: str, size: int, start: int = 0) -> Engra
     svg = toolkit(low).renderToSVG(1)
     # drawn at least as wide as it sits on the page: enlarging it afterwards would blur it
     zoom = DETAIL * SCALE * FW / (page_width * DRAWN_AT / 100)
+    install_music_fonts()
     png = cairosvg.svg2png(bytestring=svg.encode("utf-8"), background_color="white", scale=zoom)
     music = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
     if music is None:

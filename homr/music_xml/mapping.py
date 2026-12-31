@@ -17,7 +17,7 @@ ARTICULATIONS: dict[str, Notation] = {
     "arpeggiate": Notation("", "arpeggiate"),
     "accent": Notation("articulations", "accent"),
     "accentStrong": Notation("articulations", "strong-accent"),
-    "mordent": Notation("articulations", "mordent"),
+    "mordent": Notation("ornaments", "mordent"),
     "staccato": Notation("articulations", "staccato"),
     "staccatissimo": Notation("articulations", "staccatissimo"),
     "tenuto": Notation("articulations", "tenuto"),
@@ -25,8 +25,13 @@ ARTICULATIONS: dict[str, Notation] = {
     "caesura": Notation("articulations", "caesura"),
     "doit": Notation("articulations", "doit"),
     "trill": Notation("ornaments", "trill-mark"),
-    "turn": Notation("ornaments", "inverted-turn"),
+    "turn": Notation("ornaments", "turn"),
     "tremolo": Notation("ornaments", "tremolo"),
+    # The two notes of a tremolo between notes
+    "tremoloStart": Notation("ornaments", "tremolo"),
+    "tremoloStop": Notation("ornaments", "tremolo"),
+    # Without the vertical line of the mordent
+    "invertedMordent": Notation("ornaments", "inverted-mordent"),
 }
 
 # camelCase MusicXML name -> token, "" drops it
@@ -37,7 +42,6 @@ READ_ALIASES: dict[str, str] = {
     "trillMark": "trill",
     # https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/wavy-line/
     "wavyLine": "trill",
-    "invertedMordent": "trill",
     "spiccato": "staccatissimo",
     "accidentalMark": "",
     "scoop": "",
@@ -47,6 +51,13 @@ READ_ALIASES: dict[str, str] = {
     "caesura": "",
     "otherOrnament": "",
     "otherArticulation": "",
+}
+
+# Marks which the references of the benchmarks don't tell apart
+BENCHMARK_ALIASES: dict[str, str] = {
+    "invertedMordent": "trill",
+    "tremoloStart": "tremolo",
+    "tremoloStop": "tremolo",
 }
 
 BEAMS = {"beamStart": "begin", "beamContinue": "continue", "beamStop": "end"}

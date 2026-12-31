@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 
 from homr.type_definitions import NDArray
+from training.omr_datasets.verovio_fonts import FONTS, install_music_fonts
 
 git_root = Path(__file__).resolve().parent.parent.parent
 dataset_root = git_root / "datasets"
@@ -56,7 +57,6 @@ IGNORE = -1  # not labeled, e.g. the time signature at a multirest
 # 2.5 units, nothing in between is trained
 MIN_NEGATIVE_DISTANCE = 4.5
 
-FONTS = ["Leipzig", "Bravura", "Gootville", "Leland", "Petaluma"]
 MULTIREST_STYLES = ["auto", "default", "block", "symbols"]
 DENOMINATORS = [1, 2, 4, 8, 16, 32]
 _SVG = "{http://www.w3.org/2000/svg}"
@@ -480,6 +480,7 @@ def _render_pages(
         width = round(float(view[1]) * k)
         if width > 6000:  # noqa: PLR2004
             continue
+        install_music_fonts()
         png = subprocess.run(  # noqa: S603
             ["rsvg-convert", "-b", "white", "-w", str(width)],  # noqa: S607
             input=svg.encode("utf-8"),

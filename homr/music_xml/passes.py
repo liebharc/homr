@@ -145,7 +145,10 @@ def convert_beams(part: m.Part) -> None:
     for event in _beam_events(part):
         key = (event.position, event.is_grace)
         if event.state is None or _beam_count(event.notes[0]) == 0:
-            close(key)
+            # An unbeamed note which starts together with a beam doesn't end it
+            group = open_groups.get(key)
+            if group and group[-1].start < event.start:
+                close(key)
             continue
         if event.state == "begin":
             close(key)

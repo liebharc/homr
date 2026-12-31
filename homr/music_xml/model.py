@@ -78,7 +78,7 @@ class Clef:
     line: str
     octave_change: int
     time: int = 0  # in divisions, like Note.start
-    after_barline: bool = False  # printed before the barline, applies to the next measure
+    after_barline: bool = False  # printed after the barline which starts its measure
 
 
 @dataclass
@@ -93,6 +93,7 @@ class Time:
     beats: str
     beat_type: str
     time: int = 0
+    is_hidden: bool = False
 
 
 @dataclass
@@ -118,6 +119,7 @@ class Dynamics:
     staff: int
     marks: list[tuple[str, str | None]]  # tag and text
     time: int = 0
+    placement: str = ""  # read: "above" or "below" from <direction placement="...">
 
 
 @dataclass

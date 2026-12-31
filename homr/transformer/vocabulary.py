@@ -297,6 +297,27 @@ def build_articulation() -> dict[str, int]:
         ]
     )
 
+    # Marks which had the token of a similar one before
+    articulation.extend(
+        [
+            "invertedMordent",
+            "accent_invertedMordent",
+            "fermata_invertedMordent",
+            "fermata_invertedMordent_mordent_staccato_trill",
+            "invertedMordent_staccato",
+            "invertedMordent_tenuto",
+            "invertedMordent_trill",
+            "accent_mordent",
+            "arpeggiate_mordent",
+        ]
+    )
+    for side in ("tremoloStart", "tremoloStop"):
+        articulation.append(side)
+        articulation.extend(
+            f"{mark}_{side}"
+            for mark in ("accent", "accentStrong", "arpeggiate", "fermata", "staccato", "tenuto")
+        )
+
     return build_dict(articulation)
 
 
@@ -416,8 +437,8 @@ def kern_to_symbol_duration(kern: str) -> SymbolDuration:
         # Grace note
         return SymbolDuration(Fraction(0), dots, 1, 1, base)
     if base == 0:
-        # Special: Whoe measure rest
-        return SymbolDuration(Fraction(1), dots, 1, 1, base)
+        # Breve (double whole note)
+        return SymbolDuration(Fraction(2), dots, 1, 1, base)
 
     # If base is a power of two, it's a normal note
     if base & (base - 1) == 0:
@@ -655,10 +676,9 @@ def _remove_duplicated_piches(chord: list[EncodedSymbol]) -> list[EncodedSymbol]
     order_of_appearance = []
     for symbol in chord:
         key = symbol.pitch + " " + symbol.position
-        if key in by_pitch:
-            if symbol.get_duration().fraction > by_pitch[key].get_duration().fraction:
-                by_pitch[symbol.pitch] = symbol
-        else:
+        # The first one stays: a longer one can belong to another voice and would
+        # break up the run of the first
+        if key not in by_pitch:
             by_pitch[key] = symbol
             order_of_appearance.append(key)
 
