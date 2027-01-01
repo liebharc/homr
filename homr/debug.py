@@ -3,9 +3,8 @@ import os
 from collections.abc import Sequence
 from itertools import chain
 
-import cv2
-
 from homr.bounding_boxes import DebugDrawable
+from homr.image_utils import write_image
 from homr.type_definitions import NDArray
 
 
@@ -52,7 +51,7 @@ class Debug:
             return
         filename = self._debug_file_name(suffix)
         self._remember_file_name(filename)
-        cv2.imwrite(filename, 255 * image)
+        write_image(filename, 255 * image)
 
     def _remember_file_name(self, filename: str) -> None:
         self.written_files.append(filename)
@@ -65,21 +64,21 @@ class Debug:
             box.draw_onto_image(img)
         filename = self._debug_file_name(suffix)
         self._remember_file_name(filename)
-        cv2.imwrite(filename, img)
+        write_image(filename, img)
 
     def write_image(self, suffix: str, image: NDArray) -> None:
         if not self.debug:
             return
         filename = self._debug_file_name(suffix)
         self._remember_file_name(filename)
-        cv2.imwrite(filename, image)
+        write_image(filename, image)
 
     def write_image_with_fixed_suffix(self, suffix: str, image: NDArray) -> None:
         if not self.debug:
             return
         filename = self.base_filename + suffix
         self._remember_file_name(filename)
-        cv2.imwrite(filename, image)
+        write_image(filename, image)
 
     def write_all_bounding_boxes_alternating_colors(
         self, suffix: str, *boxes: Sequence[DebugDrawable]
@@ -99,4 +98,4 @@ class Debug:
             color = self.colors[i % len(self.colors)]
             box.draw_onto_image(img, color)
         self._remember_file_name(filename)
-        cv2.imwrite(filename, img)
+        write_image(filename, img)

@@ -25,6 +25,7 @@ from homr.bounding_boxes import (
     create_rotated_bounding_boxes,
 )
 from homr.debug import Debug
+from homr.image_utils import read_image
 from homr.model import InputPredictions, MultiStaff, Note, Staff
 from homr.music_xml_generator import (
     TimeSignature,
@@ -127,7 +128,7 @@ def load_and_preprocess_predictions(
     """
     The returned mapping takes coordinates of the predictions back to the input image.
     """
-    image = cv2.imread(image_path)
+    image = read_image(image_path)
     if image is None:
         raise InvalidProgramArgumentException(
             "The file format is not supported, please provide a JPG or PNG image file:" + image_path
@@ -211,7 +212,7 @@ def read_page(image_path: str, config: ProcessingConfig) -> tuple[list[list[Enco
     debug_cleanup: Debug | None = None
     try:
         if config.read_staff_positions:
-            image = cv2.imread(image_path)
+            image = read_image(image_path)
             if image is None:
                 raise ValueError("Failed to read " + image_path)
             original_shape = image.shape

@@ -5,6 +5,7 @@ import numpy as np
 import pypdfium2 as pdfium
 
 from homr.autocrop import autocrop
+from homr.image_utils import write_image
 
 
 def render_pdf_to_image(pdf_path: str, dpi: int = 300) -> list[str]:
@@ -24,7 +25,7 @@ def render_pdf_to_image(pdf_path: str, dpi: int = 300) -> list[str]:
             bitmap = page.render(scale=scale)
             rgb = np.array(bitmap.to_pil().convert("RGB"))
             bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-            cv2.imwrite(output_path, autocrop(bgr))
+            write_image(output_path, autocrop(bgr))
             paths.append(output_path)
     finally:
         pdf.close()
