@@ -1,6 +1,34 @@
+import os
+
+import cv2
 import numpy as np
 
 from homr.type_definitions import NDArray
+
+
+def read_image(path: str) -> NDArray | None:
+    """
+    cv2.imread, which on Windows also works for paths with non-ASCII characters.
+    None if the file can't be read or isn't an image.
+    """
+    try:
+        data = np.fromfile(path, dtype=np.uint8)
+    except OSError:
+        return None
+    if data.size == 0:
+        return None
+    return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+def write_image(path: str, image: NDArray) -> None:
+    """
+    cv2.imwrite, which on Windows also works for paths with non-ASCII characters
+    and raises instead of returning False.
+    """
+    encoded, data = cv2.imencode(os.path.splitext(path)[1], image)
+    if not encoded:
+        raise ValueError("Failed to encode " + path)
+    data.tofile(path)
 
 
 def _limit_x(image: NDArray, x: float) -> int:
