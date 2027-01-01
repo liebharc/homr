@@ -4,6 +4,7 @@ which is licensed under Apache-2.0.
 We thank Papoteur (https://github.com/papoteur-mga) and contributors for their work!
 """
 
+import copy
 import os
 import xml.etree.ElementTree as ET
 from glob import glob
@@ -66,6 +67,65 @@ def update_attributes_in_force(part_attributes: dict, measure) -> None:  # type:
             part_attributes["Clef"] = clef_attributes(clef)
 
 
+def measure_duration(measure, divisions: int, time: dict) -> int:  # type: ignore
+    position = longest = 0
+    for element in measure:
+        duration = int(element.findtext("duration") or 0)
+        if element.tag == "backup":
+            position -= duration
+        elif element.tag == "forward" or (element.tag == "note" and element.find("chord") is None):
+            position += duration
+        longest = max(longest, position)
+    # An empty measure lasts as long as the time signature says
+    return longest or divisions * 4 * int(time.get("Beats", 4)) // int(time.get("BeatType", 4))
+
+
+def append_measure_rests(part, reference, part_attributes: dict, header=None) -> None:  # type: ignore
+    """
+    Appends a measure rest to part for every measure in reference, which is used where
+    a page has no staff for the part. header is the first measure of a part which starts
+    on a later page, its staves and clefs are needed before that page.
+    """
+    reference_attributes: dict = {}
+    for position, measure in enumerate(reference):
+        update_attributes_in_force(reference_attributes, measure)
+        divisions = reference_attributes["Divisions"]
+        padding = ET.Element("measure", number=str(len(part.findall("measure")) + 1))
+        attributes = ET.Element("attributes")
+        # Divisions differ between parts and pages, the rest is counted like the reference
+        if part_attributes.get("Divisions") != divisions:
+            ET.SubElement(attributes, "divisions").text = divisions
+        for tag, name, values in (
+            ("key", "Key", key_attributes),
+            ("time", "Time", time_attributes),
+        ):
+            element = measure.find(f"attributes/{tag}")
+            if element is not None and part_attributes.get(name) != values(element):
+                attributes.append(element)
+        if header is not None and position == 0:
+            for tag in ("staves", "part-symbol", "clef"):
+                attributes.extend(header.findall(f"attributes/{tag}"))
+        if len(attributes):
+            padding.append(attributes)
+        update_attributes_in_force(part_attributes, padding)
+
+        duration = str(
+            measure_duration(measure, int(divisions), reference_attributes.get("Time", {}))
+        )
+        two_staves = any(e.text == "2" for e in part.iterfind("measure/attributes/staves")) or (
+            header is not None and header.findtext("attributes/staves") == "2"
+        )
+        for staff in ("1", "2") if two_staves else ("1",):
+            if staff == "2":
+                ET.SubElement(ET.SubElement(padding, "backup"), "duration").text = duration
+            note = ET.SubElement(padding, "note")
+            ET.SubElement(note, "rest", measure="yes")
+            ET.SubElement(note, "duration").text = duration
+            ET.SubElement(note, "voice").text = "1" if staff == "1" else "5"
+            ET.SubElement(note, "staff").text = staff
+        part.append(padding)
+
+
 def process_concat(
     concat: list[str],
     debug=False,
@@ -91,6 +151,21 @@ def process_concat(
         if debug:
             eprint(f"Processing {f}")
         b = ET.parse(f).getroot()  # noqa: S314
+        new_parts = get_children_of_type(b, "part")
+        # Joining removes attributes from the page's measures, rests need them all
+        reference = copy.deepcopy(new_parts[0])
+        # Parts which start on this page rest on the earlier ones
+        for index in range(len(get_children_of_type(m, "part")), len(new_parts)):
+            part_id = new_parts[index].get("id")
+            m.find("part-list").append(b.find(f"part-list/score-part[@id='{part_id}']"))
+            part = ET.SubElement(m, "part", id=part_id)
+            last_parts_attributes.append({})
+            append_measure_rests(
+                part,
+                get_children_of_type(m, "part")[0],
+                last_parts_attributes[index],
+                header=new_parts[index].find("measure"),
+            )
         ip = 0
         for part1 in get_children_of_type(m, "part"):
             # each part from the main score
@@ -144,6 +219,8 @@ def process_concat(
                             eprint(f"Added measure {new_number}, part {ib + 1}")
                     current_len = len(get_children_of_type(part1, "measure"))
                 ib += 1
+            if ip >= len(new_parts):
+                append_measure_rests(part1, reference, last_parts_attributes[ip])
             ip += 1
     return (
         m,
